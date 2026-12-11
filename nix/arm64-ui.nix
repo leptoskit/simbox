@@ -102,9 +102,9 @@ writeShellApplication {
   passthru = { inherit provider; };
 
   text = ''
-    if [[ "''${1-}" == render ]]; then
-      export PATH="${lib.makeBinPath [ provider ]}''${PATH:+:$PATH}"
-    fi
+    case "''${1-}" in
+      render|test) export PATH="${lib.makeBinPath [ provider ]}''${PATH:+:$PATH}" ;;
+    esac
     exec ${lib.getExe simbox} "$@"
   '';
 

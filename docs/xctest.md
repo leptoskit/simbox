@@ -38,6 +38,12 @@ tests/fixtures/xctest-ui/build.sh "$work/suite"
 simbox test --app "$work/SignalBoard" --profile 834x1194@2 "$work/suite/CompiledUI.xctest"
 ```
 
+The Nix `simbox-render` package includes the provider. Run it against the app and suite built above.
+
+```sh
+nix run .#simbox-render -- test --app "$work/SignalBoard" --profile 834x1194@2 "$work/suite/CompiledUI.xctest"
+```
+
 Each method gets a fresh app on its first `launch`. The supported SDK-free Objective-C ABI covers `[[XCUIApplication alloc] init]`, synchronous `launch`, `buttons`, exact ASCII title lookup by keyed subscript, sole-button `element`, `tap`, `label` and `UTF8String`. Buttons belong to the retained window's view tree. A tap uses the button's current center, checks the hit object's identity, and waits for the registered touch-up-inside callback to return. The guest reads the resulting label bytes and executes its own comparison and assertion branch.
 
 A pass exits 0. A recorded assertion exits 1 with its guest file, line and description. A missing or ambiguous required button also exits 1 and ends that method with a query diagnostic. Unsupported selectors, provider errors, malformed bundles and exhausted budgets exit 2. Other discovered methods still run, and an unsupported result takes precedence. Use `--list` on its own to inspect a suite without starting the provider.
