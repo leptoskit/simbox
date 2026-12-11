@@ -1,21 +1,14 @@
 # simbox
 
-Simbox runs a subset of freestanding ARM64 Mach-O programs on Linux. Its
-interpreter can execute compiled C functions that call helpers, pass stack
-variables by pointer, and read file-backed global data. The test suite builds
-these programs with Clang for the iOS simulator target, using LLVM on Linux.
+Simbox runs freestanding ARM64 iOS Simulator programs on Linux. Its Rust
+interpreter supports function calls, stack variables and reads from linked
+constants. The test fixtures build with Linux Clang and LLD without an Apple SDK.
+See the [native runtime scope](docs/native-runtime.md) for the supported ABI.
 
-The interpreter reads guest instructions and data as little-endian values from
-the file and its private guest stack. No guest instruction runs on the host.
-No Apple software, VM, or code signing is involved.
+For legacy ARMv7 iOS apps, `simbox capture` uses a separately installed
+touchHLE runtime to send taps and save the app window as a PNG.
 
-Execution is limited to the freestanding guest code and AArch64 instructions
-described below.
-
-See the [native Linux runtime scope](docs/native-runtime.md) for the milestone
-and the evidence required for later capabilities.
-
-## Supported subset
+## Interpreter subset
 
 - Thin, 64-bit, little-endian Mach-O with `MH_EXECUTE` and `CPU_TYPE_ARM64`.
 - `LC_SEGMENT_64` and exactly one `LC_MAIN`.
@@ -91,6 +84,20 @@ Dynamic libraries, UIKit, and XCTest are outside the runtime's scope. The SDK-fr
 acceptance test assembles a bundle around the LLVM-linked
 [freestanding C fixture](tests/fixtures/stack_call.c).
 
+## Legacy iOS capture on Linux
+
+Install [touchHLE](https://github.com/touchHLE/touchHLE) separately and put
+`Xvfb`, `xdotool`, and ImageMagick's `import` on `PATH`. The app needs an
+extracted `.app` bundle and a 32-bit ARMv7 executable that touchHLE can run.
+
+```sh
+simbox capture --touchhle /path/to/touchHLE --resources /path/to/runtime \
+  --device iphone --tap 160,232 --output capture.png /path/to/Example.app
+```
+
+See the [capture guide](docs/legacy-capture.md) for host dependencies, the
+supported window sizes, and an SDK-free fixture that exercises both devices.
+
 ## Library
 
 ```rust
@@ -147,7 +154,7 @@ and error coverage. When `clang` and `ld64.lld` are present, they cross-link the
 source fixtures and execute the LLVM-produced binaries. CI requires both
 tools to run successfully before invoking the test suite.
 
-## Limits
+## Interpreter limits
 
 - Image reads must fit in one segment's file-backed virtual range and have
   read permission in its initial protections. Unbacked bytes and guest
