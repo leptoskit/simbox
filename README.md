@@ -13,6 +13,9 @@ This is not an iOS or macOS app runner, not a full AArch64 emulator, and not a
 performance project. It does not claim app compatibility, speedups, feature
 parity with any other runtime, or Nixpkgs acceptance.
 
+See the [native Linux runtime scope](docs/native-runtime.md) for the milestone
+and the evidence required for later capabilities.
+
 ## Supported subset
 
 - Thin, 64-bit, little-endian Mach-O with `MH_EXECUTE` and `CPU_TYPE_ARM64`.
@@ -36,8 +39,8 @@ offset and a description.
 
 ## Build and run on Linux
 
-`clang` plus a Mach-O-capable LLD (`ld64.lld`) are needed only to produce the
-fixture. Running `simbox` needs only Rust.
+Building from source uses Rust. Producing the fixture also uses `clang` and
+the Mach-O linker `ld64.lld`.
 
 ```sh
 mkdir -p target/fixtures
@@ -62,6 +65,11 @@ The entry offset comes from the linker and may differ between LLVM versions.
 Generated binaries live under `target/` and are never committed. The textual
 fixture is [tests/fixtures/movz_add_ret.s](tests/fixtures/movz_add_ret.s).
 
+The CLI prints the guest result from register `x0` on stdout. The shell sees
+exit status `0` for successful execution or `--help`, `1` for an input or
+execution failure, and `2` for invalid command-line arguments. The example
+prints `x0 = 42` and exits with status `0`.
+
 ## Library
 
 ```rust
@@ -76,6 +84,13 @@ budget, and `Program::execute_with` accepts custom `RunOptions` and an
 instruction trace callback.
 
 ## Nix
+
+On x86-64 or ARM64 Linux with flakes enabled, run an existing Mach-O file
+directly from the GitHub flake:
+
+```sh
+nix run github:leptoskit/simbox -- --trace ./program.macho
+```
 
 The reusable package expression is
 [nix/default.nix](nix/default.nix), consumed with
@@ -108,7 +123,8 @@ mbx test --all-targets
 Portable equivalents are `cargo clippy --all-targets -- -D warnings` and
 `cargo test --all-targets`. The tests build synthetic Mach-O images for parser
 and error coverage, and, when `clang` and `ld64.lld` are present, cross-link the
-textual fixture and execute the real LLVM-produced executable.
+textual fixture and execute the real LLVM-produced executable. CI requires both
+tools to run successfully before invoking the test suite.
 
 ## Limits
 
