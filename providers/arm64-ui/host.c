@@ -48,7 +48,7 @@ struct Object {
     uint64_t target, action;
 };
 
-typedef struct { uint64_t selector, imp; char name[80]; } GuestMethod;
+typedef struct { uint64_t selector, types, imp; char name[80]; } GuestMethod;
 typedef struct {
     uint64_t address;
     uint32_t instance_size;
@@ -137,9 +137,11 @@ static void register_classes(Host *host) {
             if (relative) {
                 uint64_t selector_slot = slot + (int32_t)guest_u32(uc, slot);
                 method->selector = direct_selector ? selector_slot : guest_u64(uc, selector_slot);
+                method->types = slot + 4 + (int32_t)guest_u32(uc, slot + 4);
                 method->imp = slot + 8 + (int32_t)guest_u32(uc, slot + 8);
             } else {
                 method->selector = guest_u64(uc, slot);
+                method->types = guest_u64(uc, slot + 8);
                 method->imp = guest_u64(uc, slot + 16);
             }
             if (method->imp % 4 || method->imp < host->image.code ||
@@ -249,21 +251,25 @@ static void quoted(const char *string) {
     putchar('"');
 }
 
+static const GuestMethod *find_method(const GuestClass *cls, const char *name) {
+    if (!cls) return NULL;
+    for (size_t i = 0; i < cls->method_count; ++i) {
+        if (!strcmp(cls->methods[i].name, name)) return &cls->methods[i];
+    }
+    return NULL;
+}
+
 /* Tail-dispatch objc_msgSend (or an optimized initializer) to the compiled
  * implementation, retaining the caller's link register across Unicorn slices. */
-static bool dispatch_guest(Host *host, GuestClass *cls, const char *name) {
-    if (!cls) return false;
-    for (size_t i = 0; i < cls->method_count; ++i) {
-        GuestMethod *method = &cls->methods[i];
-        if (strcmp(method->name, name)) continue;
-        host->entry_class = cls;
-        host->entry_method = method;
-        host->next_pc = method->imp;
-        put_register(host, UC_ARM64_REG_X1, method->selector);
-        check_uc(uc_emu_stop(host->uc), "dispatch guest instance method");
-        return true;
-    }
-    return false;
+static bool dispatch_guest(Host *host, const GuestClass *cls, const char *name) {
+    const GuestMethod *method = find_method(cls, name);
+    if (!method) return false;
+    host->entry_class = cls;
+    host->entry_method = method;
+    host->next_pc = method->imp;
+    put_register(host, UC_ARM64_REG_X1, method->selector);
+    check_uc(uc_emu_stop(host->uc), "dispatch guest instance method");
+    return true;
 }
 
 static void message(Host *host) {
@@ -350,11 +356,18 @@ static void message(Host *host) {
     } else if (is_kind(object->kind, CONTROL) && !strcmp(name, "addTarget:action:forControlEvents:")) {
         if (get_register(host, UC_ARM64_REG_X4) != (1UL << 6) || object->target)
             fail("only one explicit touch-up-inside target is supported");
-        object_at(host, arg, OBJECT);
+        Object *target = object_at(host, arg, OBJECT);
+        uint64_t selector_address = get_register(host, UC_ARM64_REG_X3);
+        char action[80], types[80];
+        guest_string(host->uc, selector_address, action, sizeof(action));
+        const GuestMethod *method = find_method(guest_class(host, target->class_address), action);
+        if (!method) fail("missing guest control action %s", action);
+        guest_string(host->uc, method->types, types, sizeof(types));
+        const char *colon = strchr(action, ':');
+        if ((colon && colon[1]) || strcmp(types, colon ? "v24@0:8@16" : "v16@0:8"))
+            fail("unsupported control action signature for %s", action);
         object->target = arg;
-        object->action = get_register(host, UC_ARM64_REG_X3);
-        char action[80];
-        guest_string(host->uc, object->action, action, sizeof(action));
+        object->action = selector_address;
         printf("{\"event\":\"register\",\"control\":\"0x%" PRIx64
                "\",\"target\":\"0x%" PRIx64 "\",\"selector\":", receiver, arg);
         quoted(action);
@@ -470,6 +483,9 @@ static void source(cairo_t *cr, Color color) {
 
 static void draw_text(cairo_t *cr, const Object *label, double width, double height) {
     const Object *font = label->font ? label->font : label;
+    cairo_save(cr);
+    cairo_rectangle(cr, 0, 0, width, height);
+    cairo_clip(cr);
     cairo_select_font_face(cr, "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL,
                            font->font_weight >= 0.5 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, font->font_size);
@@ -481,6 +497,7 @@ static void draw_text(cairo_t *cr, const Object *label, double width, double hei
                   (height - face.ascent - face.descent) / 2 + face.ascent);
     source(cr, label->ink);
     cairo_show_text(cr, label->text);
+    cairo_restore(cr);
 }
 
 static void draw_view(cairo_t *cr, const Object *object) {
