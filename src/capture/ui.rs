@@ -9,14 +9,14 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
 use simbox::xctest::{Application, Window};
 
 use super::linux::{Budget, Process};
-use super::render::{guest_bytes, Profile};
+use super::render::{guest_bytes, provider_command, Profile};
 
 pub(crate) struct NativeApp {
     bytes: Vec<u8>,
@@ -46,7 +46,7 @@ impl NativeApp {
         let (diagnostics, child_stderr) = UnixStream::pair()?;
         diagnostics.set_nonblocking(true)?;
         let process = Process::spawn(
-            Command::new("simbox-arm64-ui")
+            provider_command(Path::new("simbox-arm64-ui"))?
                 .arg("--session")
                 .args(self.profile.arguments())
                 .arg(self.bytes.len().to_string())
@@ -181,7 +181,7 @@ impl Window for Session {
         self.taps += 1;
         self.send(&id.to_le_bytes())
             .and_then(|()| self.snapshot())
-            .map_err(|e| e.to_string())
+            .map_err(|e| self.error(e))
     }
 
     fn finish(mut self: Box<Self>) -> Result<(), String> {

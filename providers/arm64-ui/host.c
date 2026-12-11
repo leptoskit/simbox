@@ -582,6 +582,38 @@ static void send_buttons(FILE *reply, const Object *view) {
     for (const Object *child = view->first; child; child = child->next) send_buttons(reply, child);
 }
 
+/* At half a pixel, both neighbours are equally close to the logical center. */
+static size_t nearest_pixels(double center, double pixels[2]) {
+    pixels[0] = nearbyint(center);
+    if (fabs(center - pixels[0]) != 0.5) return 1;
+    pixels[1] = center + (center - pixels[0]);
+    return 2;
+}
+
+static void tap_button(Host *host, Object *button, const char *stage) {
+    double x = button->frame.width / 2, y = button->frame.height / 2;
+    for (Object *v = button; v; v = v->parent) {
+        x += v->frame.x;
+        y += v->frame.y;
+    }
+    if (button->target && hit_test(host->window, x, y) == button) {
+        double xs[2], ys[2];
+        size_t nx = nearest_pixels(x * host->scale, xs);
+        size_t ny = nearest_pixels(y * host->scale, ys);
+        for (size_t j = 0; j < ny; ++j) {
+            for (size_t i = 0; i < nx; ++i) {
+                if (xs[i] >= 0 && xs[i] < host->width * host->scale &&
+                    ys[j] >= 0 && ys[j] < host->height * host->scale &&
+                    hit_test(host->window, xs[i] / host->scale, ys[j] / host->scale) == button) {
+                    tap(host, stage, (int)xs[i], (int)ys[j]);
+                    return;
+                }
+            }
+        }
+    }
+    fail("selected button is not the registered pointer hit");
+}
+
 static void serve_window(Host *host) {
     FILE *reply = fdopen(dup(STDIN_FILENO), "wb");
     if (!reply) fail("open UI session socket");
@@ -594,19 +626,9 @@ static void serve_window(Host *host) {
         if (!bytes && feof(stdin)) break;
         if (stage > 16 || bytes != sizeof(id)) fail("invalid or excessive UI tap");
         Object *button = object_at(host, id, BUTTON);
-        double x = button->frame.width / 2, y = button->frame.height / 2;
-        for (Object *v = button; v; v = v->parent) {
-            x += v->frame.x;
-            y += v->frame.y;
-        }
-        x = nearbyint(x * host->scale);
-        y = nearbyint(y * host->scale);
-        if (!(x >= 0 && x < host->width * host->scale && y >= 0 && y < host->height * host->scale) ||
-            hit_test(host->window, x / host->scale, y / host->scale) != button || !button->target)
-            fail("selected button is not the registered pointer hit");
         char name[8];
         snprintf(name, sizeof(name), "%03u", stage);
-        tap(host, name, (int)x, (int)y);
+        tap_button(host, button, name);
         capture(host, name);
     }
     if (fclose(reply)) fail("close UI session socket");

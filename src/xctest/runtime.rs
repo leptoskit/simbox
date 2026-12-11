@@ -248,7 +248,11 @@ impl<'a> Runtime<'a> {
             ("element", Some(Value::Buttons)) => self.select(None),
             ("tap", Some(Value::Button(id))) => {
                 let id = *id;
-                self.window()?.tap(id)?;
+                if let Err(error) = self.window()?.tap(id) {
+                    // An interrupted exchange cannot be finished gracefully.
+                    drop(self.window.take());
+                    return Err(error.into());
+                }
                 Ok(0)
             }
             ("label", Some(Value::Button(id))) => {

@@ -1,3 +1,4 @@
+use std::env;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Permissions};
@@ -154,6 +155,25 @@ fn guest_input(path: &Path) -> Result<File, Box<dyn Error>> {
     Ok(copy)
 }
 
+pub(super) fn provider_command(program: &Path) -> Result<Command, Box<dyn Error>> {
+    let mut command = if program.components().count() > 1 {
+        Command::new(program.canonicalize()?)
+    } else {
+        Command::new(program)
+    };
+    // Both provider modes change into a private directory before exec.
+    if let Some(path) = env::var_os("PATH") {
+        if env::split_paths(&path).any(|dir| dir.is_relative()) {
+            let cwd = env::current_dir()?;
+            command.env(
+                "PATH",
+                env::join_paths(env::split_paths(&path).map(|dir| cwd.join(dir)))?,
+            );
+        }
+    }
+    Ok(command)
+}
+
 fn render(options: Options) -> Result<(), Box<dyn Error>> {
     match fs::symlink_metadata(&options.output) {
         Ok(_) => return Err(format!("output already exists: {}", options.output.display()).into()),
@@ -173,13 +193,8 @@ fn render(options: Options) -> Result<(), Box<dyn Error>> {
     let frames = stage.path().join("frames");
     fs::DirBuilder::new().mode(0o700).create(&frames)?;
     let trace = File::create(frames.join("trace.jsonl"))?;
-    let provider = if options.provider.components().count() > 1 {
-        options.provider.canonicalize()?
-    } else {
-        options.provider
-    };
     let profile = options.profile;
-    let mut command = Command::new(provider);
+    let mut command = provider_command(&options.provider)?;
     command
         .current_dir(&frames)
         .stdin(input)

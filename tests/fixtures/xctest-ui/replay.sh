@@ -83,6 +83,39 @@ for name in positive phone-renamed; do
     printf '%s at %s: both frames and trace match fixed-tap render\n' "$profile" "$point"
 done
 
+# Provider lookup is relative to the CLI caller even when the provider runs
+# in its own private working directory.
+cli=$(realpath -- "$(command -v simbox)")
+mkdir "$out/relative-bin"
+ln -s -- "$NATIVE_PROVIDER" "$out/relative-bin/simbox-arm64-ui"
+(
+    cd "$out/relative-bin"
+    PATH=. "$cli" test --app "$app" --profile "$tablet" "$out/positive/CompiledUI.xctest"
+) > "$out/relative-bin/cli.log"
+grep -Fxq 'total=1 passed=1 failed=0 unsupported=0' "$out/relative-bin/cli.log"
+
+# The first provider sends an invalid refresh and remains alive. Discard it
+# immediately so the second method can launch a healthy window.
+mkdir "$out/refresh-bin"
+cat > "$out/refresh-bin/simbox-arm64-ui" <<'REFRESH'
+#!/usr/bin/env bash
+set -eu
+if ! mkdir "$EVIDENCE/first-provider" 2>/dev/null; then exec "$NATIVE_PROVIDER" "$@"; fi
+dd bs="$5" count=1 iflag=fullblock status=none of=/dev/null
+printf '\001\000\000\000\000\000\000\000\013Send signal\000\000\000\000\000\000\000\000' >&0
+dd bs=8 count=1 iflag=fullblock status=none of=/dev/null
+printf '%s\n' 'fixture sent an invalid refresh' >&2
+printf '\001\000\000\000\000\000\000\000\240' >&0
+sleep 3
+touch "$EVIDENCE/waited-for-provider"
+exit 9
+REFRESH
+chmod +x "$out/refresh-bin/simbox-arm64-ui"
+PATH="$out/refresh-bin:$PATH" run_case bad-refresh 2 "$tablet" 'oversized button label: fixture sent an invalid refresh' -DSECOND_METHOD
+grep -Fq 'PASS SignalBoardUITests.testFreshWindow' "$out/bad-refresh/cli.log"
+grep -Fxq 'total=2 passed=1 failed=0 unsupported=1' "$out/bad-refresh/cli.log"
+test ! -e "$out/bad-refresh/waited-for-provider"
+
 # Both methods launch fresh windows from the original validated bytes, even
 # when a new build replaces the app path during the first provider launch.
 cp "$app" "$out/replaceable-app"
@@ -104,6 +137,14 @@ app=$out/Covered
 "$src/../../../examples/signal-board/build.sh" "$app" "$src/CoveredButton.m"
 run_case covered 2 160x112@2 'selected button is not the registered pointer hit' '-DBUTTON_QUERY="Under"'
 jq -es 'all(.[]; .event != "pointer")' "$out/covered"/window.*/trace.jsonl >/dev/null
+
+# Rounding (101.5, 37.5) up misses this one-pixel button on both axes.
+app=$out/OnePixelButton
+"$src/../../../examples/signal-board/build.sh" "$app" "$src/OnePixelButton.m"
+run_case one-pixel 0 160x112@1 'total=1 passed=1 failed=0 unsupported=0'
+jq -es '([.[] | select(.event == "pointer" and .phase == "up") | .pixels] == [[101,37]])
+    and ([.[] | select(.event == "guest-entry" and .action) | .selector] == ["pressed:"])' \
+    "$out/one-pixel"/window.*/trace.jsonl >/dev/null
 
 # Leave a worker holding the session socket after an early provider failure.
 # It must be stopped before it writes the marker. The CLI must reap its group
