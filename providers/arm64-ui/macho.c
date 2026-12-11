@@ -220,10 +220,12 @@ static void load_sections(Image *image, Bytes command, Segment segment) {
     }
 }
 
-Image load_image(uc_engine *uc, Resolve resolve) {
+Image load_image(uc_engine *uc, Resolve resolve, size_t session_bytes) {
     unsigned char *buffer = malloc(MAX_IMAGE + 1);
     if (!buffer) fail("cannot allocate image buffer");
-    Bytes file = {buffer, fread(buffer, 1, MAX_IMAGE + 1, stdin)};
+    if (session_bytes > MAX_IMAGE) fail("app image exceeds size limit");
+    Bytes file = {buffer, fread(buffer, 1, session_bytes ? session_bytes : MAX_IMAGE + 1, stdin)};
+    if (session_bytes && file.size != session_bytes) fail("incomplete session app image");
     if (ferror(stdin) || file.size > MAX_IMAGE) fail("image unreadable or exceeds size limit");
 
     if (u32(file, 0) != 0xfeedfacf || u32(file, 4) != 0x0100000c ||

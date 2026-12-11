@@ -1,11 +1,9 @@
-//! Metadata discovery and bounded execution of Objective-C simulator logic tests.
+//! Metadata discovery and bounded execution of Objective-C simulator tests.
 mod chained;
 mod cpu;
 mod dyld;
 mod image;
 mod runtime;
-
-pub use runtime::Environment;
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -17,6 +15,43 @@ use image::{overlaps, Image};
 pub use image::MAX_IMAGE_BYTES;
 
 type Result<T> = std::result::Result<T, String>;
+
+pub use runtime::Environment;
+
+/// Launches an isolated app instance for one guest UI test method.
+pub trait Application {
+    /// Returns after the app has created its visible window.
+    fn launch(&self) -> Result<Box<dyn Window>>;
+}
+
+/// Synchronous view of the buttons in one retained app window.
+pub trait Window {
+    /// Stable provider identities and current ASCII labels in the live tree.
+    fn buttons(&self) -> &[(u64, String)];
+    /// Hit-test the selected button, invoke its action and refresh the tree.
+    fn tap(&mut self, button: u64) -> Result<()>;
+    /// End the session and check the provider's exit status.
+    fn finish(self: Box<Self>) -> Result<()>;
+}
+
+enum MethodError {
+    Unsupported(String),
+    RequiredElement(String),
+}
+
+impl From<&str> for MethodError {
+    fn from(error: &str) -> Self {
+        Self::Unsupported(error.to_owned())
+    }
+}
+
+impl From<String> for MethodError {
+    fn from(error: String) -> Self {
+        Self::Unsupported(error)
+    }
+}
+
+type MethodResult<T> = std::result::Result<T, MethodError>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
@@ -211,7 +246,7 @@ fn claim_metadata(metadata: &mut Vec<Range<u64>>, range: Range<u64>) -> Result<(
 }
 
 /// Discovers methods from a linked MH_BUNDLE and reports each result to `out`.
-/// Returns process status 0 (pass), 1 (assertion failure), or 2 (unsupported
+/// Returns process status 0 (pass), 1 (test failure), or 2 (unsupported
 /// execution). Bundle-loading and output errors are returned to the caller.
 pub fn run(bytes: &[u8], max_steps: u64, out: &mut impl Write) -> Result<u8> {
     run_with_env(bytes, max_steps, &Environment::default(), out)
@@ -224,27 +259,49 @@ pub fn run_with_env(
     env: &Environment,
     out: &mut impl Write,
 ) -> Result<u8> {
+    run_suite(bytes, max_steps, env, None, out)
+}
+
+/// Runs a suite with a provider available to compiled XCUIApplication calls.
+pub fn run_suite(
+    bytes: &[u8],
+    max_steps: u64,
+    env: &Environment,
+    app: Option<&dyn Application>,
+    out: &mut impl Write,
+) -> Result<u8> {
     let image = Image::load(bytes, Purpose::Execute)?;
     let methods = image.methods()?;
     let total = methods.len();
     let (mut passed, mut failed, mut unsupported) = (0, 0, 0);
     for method in methods {
         let mut diagnostics = Vec::new();
-        let outcome =
-            match cpu::execute(&image, &method, max_steps.min(1024), env, &mut diagnostics) {
-                Ok(steps) if diagnostics.is_empty() => {
-                    passed += 1;
-                    format!("PASS {}.{} steps={steps}", method.class, method.name)
-                }
-                Ok(steps) => {
-                    failed += 1;
-                    format!("FAIL {}.{} steps={steps}", method.class, method.name)
-                }
-                Err(reason) => {
-                    unsupported += 1;
-                    format!("UNSUPPORTED {}.{}: {reason}", method.class, method.name)
-                }
-            };
+        let outcome = match cpu::execute(
+            &image,
+            &method,
+            max_steps.min(1024),
+            env,
+            app,
+            &mut diagnostics,
+        ) {
+            Ok(steps) if diagnostics.is_empty() => {
+                passed += 1;
+                format!("PASS {}.{} steps={steps}", method.class, method.name)
+            }
+            Ok(steps) => {
+                failed += 1;
+                format!("FAIL {}.{} steps={steps}", method.class, method.name)
+            }
+            Err(MethodError::RequiredElement(reason)) => {
+                failed += 1;
+                diagnostics.push(reason);
+                format!("FAIL {}.{}", method.class, method.name)
+            }
+            Err(MethodError::Unsupported(reason)) => {
+                unsupported += 1;
+                format!("UNSUPPORTED {}.{}: {reason}", method.class, method.name)
+            }
+        };
         writeln!(out, "{}", outcome.escape_debug()).map_err(|e| e.to_string())?;
         for line in diagnostics {
             writeln!(out, "  {}", line.escape_debug()).map_err(|e| e.to_string())?;

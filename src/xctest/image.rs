@@ -103,7 +103,6 @@ impl Image {
                 }
                 // Inspect only the declared dependency names. Never open them.
                 0xc if size >= 24 => {
-                    modern_command = Some(kind);
                     libraries.push(command_string(cmd, 24)?);
                 }
                 0x8000_001c if size >= 16 => {
@@ -137,6 +136,16 @@ impl Image {
         )?;
         let fixups = fixups.ok_or("missing dyld fixups")?;
         image.chained = read_u32(fixups, 0) == 0x8000_0034;
+        if !image.chained && purpose == Purpose::Execute && !libraries.is_empty() {
+            require(
+                read_u32(bytes, 24) & 0x80 != 0,
+                "expected two-level namespace",
+            )?;
+            require(
+                libraries.iter().all(|lib| dyld::classic_library(lib)),
+                "unsupported classic dylib",
+            )?;
+        }
         if !image.accepts_sdk_layout() {
             if let Some(kind) = modern_command {
                 return Err(format!("unsupported load command {kind:#x}"));
@@ -162,7 +171,7 @@ impl Image {
             }
             chained::apply(&mut image, &bytes[range], &libraries)?;
         } else {
-            dyld::apply(&mut image, bytes, fixups, &starts)?;
+            dyld::apply(&mut image, bytes, fixups, &starts, &libraries)?;
         }
         image.function_starts = image.load_function_starts(&bytes[starts])?;
         Ok(image)
@@ -272,7 +281,7 @@ impl Image {
             // sections, for example, have different loading semantics.
             let (segment, section_type) = match key.as_str() {
                 "__objc_stubs" | "__gcc_except_tab" if self.accepts_sdk_layout() => ("__TEXT", 0),
-                "__objc_classrefs" if self.accepts_sdk_layout() => ("__DATA", 0),
+                "__objc_classrefs" => ("__DATA", 0),
                 "__text" | "__stub_helper" => ("__TEXT", 0),
                 "__stubs" => ("__TEXT", 8),
                 "__cstring" | "__objc_methname" | "__objc_classname" | "__objc_methtype" => {

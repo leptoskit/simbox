@@ -98,7 +98,7 @@ simbox test --list build/Seven.xctest
 simbox test build/Seven.xctest
 ```
 
-[Build and run the example and see the supported assertions](docs/xctest.md)
+With the optional Linux UI provider, `simbox test --app SignalBoard --profile 393x852@3 CompiledUI.xctest` runs a compiled button query, tap and label assertion against a live guest window. [Build the fixtures and run the tests](docs/xctest.md)
 
 ## Supported freestanding subset
 

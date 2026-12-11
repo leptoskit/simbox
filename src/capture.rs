@@ -2,6 +2,8 @@
 mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) mod render;
+#[cfg(target_os = "linux")]
+pub(crate) mod ui;
 
 const HELP: &str = "Capture a window from a legacy iOS app using touchHLE on Linux.
 

@@ -25,14 +25,14 @@ Build the optional provider from providers/arm64-ui. See docs/arm64-ui.md.
 ";
 
 #[derive(Clone, Copy)]
-struct Profile {
+pub(crate) struct Profile {
     width: u32,
     height: u32,
     scale: u32,
 }
 
 impl Profile {
-    fn parse(value: &OsStr) -> Result<Self, String> {
+    pub(crate) fn parse(value: &OsStr) -> Result<Self, String> {
         let fields = value.to_str().and_then(|text| {
             let (width, rest) = text.split_once('x')?;
             let (height, scale) = rest.split_once('@')?;
@@ -51,6 +51,10 @@ impl Profile {
                     && p.width * p.height * p.scale * p.scale <= 8 * 1024 * 1024
             })
             .ok_or_else(|| USAGE.into())
+    }
+
+    pub(super) fn arguments(self) -> [String; 3] {
+        [self.width, self.height, self.scale].map(|v| v.to_string())
     }
 
     fn pixels(self) -> (u32, u32) {
@@ -121,7 +125,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
 
 // Pass the exact bytes checked by Simbox to the separate process, even if
 // another build replaces the executable while a capture is in progress.
-fn guest_input(path: &Path) -> Result<File, Box<dyn Error>> {
+pub(super) fn guest_bytes(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     const MAX_IMAGE: u64 = 4 * 1024 * 1024;
     let fd = open(
         path,
@@ -139,6 +143,11 @@ fn guest_input(path: &Path) -> Result<File, Box<dyn Error>> {
         return Err("guest exceeds the 4 MiB image limit".into());
     }
     Program::load(&bytes)?.require_ios_simulator()?;
+    Ok(bytes)
+}
+
+fn guest_input(path: &Path) -> Result<File, Box<dyn Error>> {
+    let bytes = guest_bytes(path)?;
     let mut copy = tempfile::tempfile()?;
     copy.write_all(&bytes)?;
     copy.rewind()?;
@@ -175,7 +184,7 @@ fn render(options: Options) -> Result<(), Box<dyn Error>> {
         .current_dir(&frames)
         .stdin(input)
         .stdout(trace)
-        .args([profile.width, profile.height, profile.scale].map(|v| v.to_string()));
+        .args(profile.arguments());
     for &(x, y) in &options.taps {
         command.arg(x.to_string()).arg(y.to_string());
     }

@@ -1,4 +1,4 @@
-# List and run Objective-C logic tests on Linux
+# List and run Objective-C tests on Linux
 
 `simbox test Suite.xctest` discovers and executes synchronous Objective-C test methods from a thin ARM64 iOS Simulator bundle. Simbox interprets the test bodies and their linked ARM64 stubs on Linux. Guest calls to supported failure interfaces record diagnostics against the current method.
 
@@ -26,6 +26,23 @@ The command accepts repeatable `-DNAME[=VALUE]` definitions. It creates missing 
 - The header accepts `_Bool`, `char`, and signed and unsigned `char`, `short`, `int`, `long`, and `long long`, including aliases and enums compatible with those types. Clang rejects floats, pointers, Objective-C objects, and extended integers. The runner still needs to support the emitted instructions and reports unsupported code with exit status 2.
 - Omit the description for a default such as `XCTAssertEqual failed`, or supply a constant ASCII Objective-C string such as `@"reading out of range"`. The message is used verbatim, including percent signs. Clang rejects formatting arguments, C strings, and runtime string expressions. The runner rejects emitted strings containing non-ASCII bytes or embedded NULs. Clang may remove a description when it proves the assertion passes.
 - Failure diagnostics use the source's `__FILE__` and `__LINE__`. Pass a relative ASCII source path to keep the host working directory out of these diagnostics. Clang reserves a leading `@` in the filename for response-file expansion.
+
+## Test a live app window on Linux
+
+Supply a thin ARM64 iOS Simulator app executable, a device profile in points and a compiled test bundle. Install the optional `simbox-arm64-ui` provider on `PATH`. The following commands build the app and suite from source with Linux Clang and Mach-O LLD. [Provider setup](arm64-ui.md) · [Compiled UI fixture](../tests/fixtures/xctest-ui/SignalBoardUITests.m)
+
+```sh
+work=$(mktemp -d)
+examples/signal-board/build.sh "$work/SignalBoard"
+tests/fixtures/xctest-ui/build.sh "$work/suite"
+simbox test --app "$work/SignalBoard" --profile 834x1194@2 "$work/suite/CompiledUI.xctest"
+```
+
+Each method gets a fresh app on its first `launch`. The supported SDK-free Objective-C ABI covers `[[XCUIApplication alloc] init]`, synchronous `launch`, `buttons`, exact ASCII title lookup by keyed subscript, sole-button `element`, `tap`, `label` and `UTF8String`. Buttons belong to the retained window's view tree. A tap uses the button's current center, checks the hit object's identity, and waits for the registered touch-up-inside callback to return. The guest reads the resulting label bytes and executes its own comparison and assertion branch.
+
+A pass exits 0. A recorded assertion exits 1 with its guest file, line and description. A missing or ambiguous required button also exits 1 and ends that method with a query diagnostic. Unsupported selectors, provider errors, malformed bundles and exhausted budgets exit 2. Other discovered methods still run, and an unsupported result takes precedence. Use `--list` on its own to inspect a suite without starting the provider.
+
+UI execution supports one synchronous launch and up to 16 taps per method, one window, at most 192 provider objects and 159 ASCII bytes per label. Both images are limited to 4 MiB. The test retains the 1,024-step cap and accepts `--max-steps`. All native sessions in one suite share a 30-second deadline. Each method's temporary frames and process group are cleaned up on completion or failure. The source-only replay keeps copies of the frames and callback trace for inspection. [Replay script](../tests/fixtures/xctest-ui/replay.sh)
 
 ## List methods without executing a suite
 
@@ -82,8 +99,8 @@ The guest supplies the description, file, line and expected flag. A recorded fai
 - A simulator `MH_BUNDLE` linked with classic pointer rebases and flat-namespace binds, or the checked chained layout described above. The loader applies a slide and eagerly resolves the supported lazy message-send binding. It accepts only the section layout and imports needed for these bundles.
 - Direct `XCTestCase` subclasses with relative Objective-C method lists. Each instance method must have a selector starting with `test`, take no explicit arguments and return void. Discovery follows the class list, superclass binding, class metadata, selector references and relative implementation offsets. Discovery rejects lifecycle overrides, extra methods, class methods and ivars before running tests.
 - Each invocation starts at its discovered implementation with a fresh receiver, registers, condition state, 64 KiB stack and failure log. The fixed-up image is immutable during execution. Guest stores go to the private stack. Instruction fetch stays inside the marked text and stub sections.
-- The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, W/X immediate and shifted-register CMP, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register, stack pair prologues/epilogues and signed-offset STP W without writeback. Only B.EQ and B.NE consume the comparison flag. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
-- Up to 256 test methods per bundle. Each method has a 250 ms wall-clock deadline and a 1,024-step ceiling including external dispatches. `--max-steps N` can lower the ceiling. A method that encounters an unsupported instruction, message, memory access or execution limit reports `UNSUPPORTED`. Other discovered methods still run. Any unsupported outcome takes exit status 2, including discovery errors.
+- The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, W/X immediate and shifted-register CMP, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register, stack pair prologues/epilogues and signed-offset STP W without writeback. B.EQ, B.NE and the compiled UI test's CSET EQ consume the comparison flag. The UI string loop also uses a post-indexed byte load. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
+- Up to 256 test methods per bundle. Logic methods have a 250 ms wall-clock deadline. All methods have a 1,024-step ceiling including external dispatches. `--max-steps N` can lower the ceiling. A method that encounters an unsupported instruction, message, memory access or execution limit reports `UNSUPPORTED`. Other discovered methods still run. Any unsupported outcome takes exit status 2, including discovery errors.
 
 The runner checks method implementation addresses against `LC_FUNCTION_STARTS` before it reports any results. It limits manifest traversal to 4,096 events, 32 collection levels and 512 KiB of decoded strings and data.
 

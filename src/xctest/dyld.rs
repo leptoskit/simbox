@@ -29,26 +29,41 @@ pub(super) enum Import {
     Release,
     StoreStrong,
     NSObjectMeta,
+    AppClass,
+    AllocInit,
     Opaque,
 }
 
 impl Import {
-    fn resolve(name: &str) -> Result<Self> {
-        Ok(match name {
+    fn resolve(name: &str, library: Option<&[u8]>) -> Result<Self> {
+        let symbol = match name {
             "_objc_msgSend" => Self::Message,
             "_OBJC_CLASS_$_XCTestCase" => Self::Case,
             "_OBJC_METACLASS_$_XCTestCase" => Self::Metaclass,
             "___CFConstantStringClassReference" => Self::StringClass,
             "__objc_empty_cache" => Self::Cache,
             "dyld_stub_binder" => Self::Binder,
+            "_OBJC_CLASS_$_XCUIApplication" if library.is_some() => Self::AppClass,
+            "_objc_alloc_init" if library.is_some() => Self::AllocInit,
             _ => return Err(format!("unsupported import {name}")),
-        })
+        };
+        if let Some(library) = library {
+            let expected = match symbol {
+                Self::Case | Self::Metaclass | Self::AppClass => XCTEST,
+                Self::StringClass => CF,
+                Self::Binder => SYSTEM,
+                _ => OBJC,
+            };
+            require(library == expected, "classic bind names the wrong library")?;
+        }
+        Ok(symbol)
     }
     // Synthetic addresses outside all guest mappings.
     pub fn callable(self) -> bool {
         matches!(
             self,
             Self::Message
+                | Self::AllocInit
                 | Self::Getenv
                 | Self::Atoi
                 | Self::Description
@@ -65,11 +80,21 @@ impl Import {
     }
 }
 
+const XCTEST: &[u8] = b"/System/Library/Frameworks/XCTest.framework/XCTest";
+const CF: &[u8] = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+const SYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib";
+const OBJC: &[u8] = b"/usr/lib/libobjc.A.dylib";
+
+pub(super) fn classic_library(name: &[u8]) -> bool {
+    [XCTEST, CF, SYSTEM, OBJC].contains(&name)
+}
+
 pub(super) fn apply(
     image: &mut Image,
     bytes: &[u8],
     cmd: &[u8],
     function_starts: &Range<usize>,
+    libraries: &[&[u8]],
 ) -> Result<()> {
     let range = |field| image.linkedit_range(cmd, field);
     let ranges = [
@@ -89,12 +114,15 @@ pub(super) fn apply(
     let [rebases, binds, weak_binds, lazy_binds, ..] = ranges;
     require(weak_binds.is_empty(), "weak binding unsupported")?;
     rebase(image, &bytes[rebases])?;
-    bind(image, &bytes[binds], false)?;
-    bind(image, &bytes[lazy_binds], true)?;
+    bind(image, &bytes[binds], false, libraries)?;
+    bind(image, &bytes[lazy_binds], true, libraries)?;
     require(
         image.rebases.iter().all(|addr| {
             !image.contains("__la_symbol_ptr", *addr, 8)
-                || image.imports.get(addr) == Some(&Import::Message)
+                || matches!(
+                    image.imports.get(addr),
+                    Some(Import::Message | Import::AllocInit)
+                )
         }),
         "missing lazy message bind",
     )
@@ -213,9 +241,9 @@ pub(super) fn patch(image: &mut Image, addr: u64, value: u64) -> Result<()> {
     Ok(())
 }
 
-fn bind(image: &mut Image, mut data: &[u8], lazy: bool) -> Result<()> {
+fn bind(image: &mut Image, mut data: &[u8], lazy: bool, libraries: &[&[u8]]) -> Result<()> {
     let mut cursor = Cursor::default();
-    let mut flat = false;
+    let mut namespace = None;
     let mut pointer = lazy;
     let mut import = None;
     let length = data.len();
@@ -233,15 +261,22 @@ fn bind(image: &mut Image, mut data: &[u8], lazy: bool) -> Result<()> {
             0 => {
                 require(bound, "empty lazy bind record")?;
                 cursor = Cursor::default();
-                flat = false;
+                namespace = None;
                 import = None;
                 pointer = true;
                 bound = false;
                 record = length - data.len();
                 continue;
             }
-            0x3e => {
-                flat = true;
+            0x11..=0x1f => {
+                let library = libraries
+                    .get(imm as usize - 1)
+                    .ok_or("invalid classic library ordinal")?;
+                namespace = Some(Some(*library));
+                continue;
+            }
+            0x3e if libraries.is_empty() || image.purpose == super::Purpose::List => {
+                namespace = Some(None);
                 continue;
             } // BIND_SPECIAL_DYLIB_FLAT_LOOKUP
             0x40 => {
@@ -251,7 +286,7 @@ fn bind(image: &mut Image, mut data: &[u8], lazy: bool) -> Result<()> {
                     .position(|&b| b == 0)
                     .ok_or("invalid bind symbol")?;
                 let name = std::str::from_utf8(&data[..len]).map_err(|e| e.to_string())?;
-                import = Some(Import::resolve(name)?);
+                import = Some(name);
                 data = &data[len + 1..];
                 continue;
             }
@@ -273,18 +308,22 @@ fn bind(image: &mut Image, mut data: &[u8], lazy: bool) -> Result<()> {
             0xb0..=0xbf if !lazy => (imm * 8) as i64,
             _ => return Err(format!("unsupported dyld bind opcode {op:#x}")),
         };
-        require(flat && pointer, "unsupported dyld bind type or namespace")?;
+        require(pointer, "unsupported dyld bind type or namespace")?;
         let addr = cursor.slot(image)?;
-        let symbol = import.ok_or("missing bind symbol")?;
+        let symbol = Import::resolve(
+            import.ok_or("missing bind symbol")?,
+            namespace.ok_or("missing bind namespace")?,
+        )?;
         let section = if lazy {
             require(
-                symbol == Import::Message,
+                matches!(symbol, Import::Message | Import::AllocInit),
                 "invalid lazy message bind record",
             )?;
             "__la_symbol_ptr"
         } else {
             match symbol {
-                Import::Message | Import::Binder => "__got",
+                Import::Message | Import::AllocInit | Import::Binder => "__got",
+                Import::AppClass => "__objc_classrefs",
                 Import::StringClass => "__cfstring",
                 _ => "__objc_data",
             }

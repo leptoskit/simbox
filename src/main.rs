@@ -37,6 +37,7 @@ fn help_text() -> String {
         env!("CARGO_PKG_VERSION"),
         if cfg!(target_os = "linux") {
             "On Linux: simbox build-test <SOURCE.m> --output <New.xctest> [-DNAME[=VALUE] ...]\n\
+             On Linux: simbox test --app <MACHO> --profile WxH@S <Suite.xctest>\n\
              On Linux: simbox render --profile WxH@S --output <NEW-DIR> [--tap X,Y ...] <MACHO>\n"
         } else {
             ""
@@ -46,6 +47,8 @@ fn help_text() -> String {
 }
 
 struct Cli {
+    #[cfg(target_os = "linux")]
+    application: Option<(PathBuf, capture::render::Profile)>,
     #[cfg(unix)]
     list: bool,
     #[cfg(unix)]
@@ -98,12 +101,33 @@ fn parse_args(
 ) -> Result<Option<Cli>, String> {
     #[cfg(unix)]
     let mut env = simbox::xctest::Environment::default();
+    #[cfg(target_os = "linux")]
+    let (mut app, mut profile) = (None, None);
     let mut list = false;
     let mut trace = false;
     let mut max_steps = None;
     let mut path = None;
 
     while let Some(arg) = args.next() {
+        #[cfg(target_os = "linux")]
+        if test && arg == "--app" {
+            let value = args.next().ok_or("--app requires an executable")?;
+            if app.replace(PathBuf::from(value)).is_some() {
+                return Err("repeated --app".into());
+            }
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        if test && arg == "--profile" {
+            let value = args.next().ok_or("--profile requires WxH@S")?;
+            if profile
+                .replace(capture::render::Profile::parse(&value)?)
+                .is_some()
+            {
+                return Err("repeated --profile".into());
+            }
+            continue;
+        }
         #[cfg(unix)]
         if test && arg == "--env" {
             let entry = args.next().ok_or("--env requires KEY=VALUE")?;
@@ -160,6 +184,15 @@ fn parse_args(
         return Err("--list cannot be combined with execution options".into());
     }
     Ok(Some(Cli {
+        #[cfg(target_os = "linux")]
+        application: match (app, profile) {
+            (None, None) => None,
+            (Some(_), Some(_)) if list => {
+                return Err("--list cannot be combined with execution options".into())
+            }
+            (Some(path), Some(profile)) => Some((path, profile)),
+            _ => return Err("--app and --profile must be supplied together".into()),
+        },
         #[cfg(unix)]
         env,
         #[cfg(unix)]
@@ -231,6 +264,17 @@ fn run_tests(cli: Cli) -> Result<u8, String> {
     if cli.list {
         simbox::xctest::list(&image, &mut std::io::stdout().lock())?;
         return Ok(0);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some((path, profile)) = cli.application {
+        let app = capture::ui::NativeApp::new(&path, profile).map_err(|e| e.to_string())?;
+        return simbox::xctest::run_suite(
+            &image,
+            cli.max_steps,
+            &cli.env,
+            Some(&app),
+            &mut std::io::stdout().lock(),
+        );
     }
     simbox::xctest::run_with_env(
         &image,

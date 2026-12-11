@@ -4,8 +4,8 @@ use crate::aarch64::signed_field;
 use crate::interpreter::{read_data, stack_access, transfer_address, write_data, Cpu, Flow};
 use crate::{Error, Instruction};
 
-use super::runtime::{Environment, Runtime, INSTANCE};
-use super::{require, Image, Method, Result};
+use super::runtime::{Environment, Runtime, INSTANCE, LABEL_BASE};
+use super::{require, Application, Image, Method, MethodResult, Result};
 
 const RETURN: u64 = 0x5000_0000;
 
@@ -14,23 +14,39 @@ pub(super) fn execute(
     method: &Method<'_>,
     budget: u64,
     env: &Environment,
+    app: Option<&dyn Application>,
     failures: &mut Vec<String>,
-) -> Result<u64> {
-    let deadline = Instant::now() + Duration::from_millis(250);
+) -> MethodResult<u64> {
+    let mut runtime = Runtime::new(app);
+    // The native session also has a deadline covering blocking provider operations.
+    let timeout = if app.is_some() {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_millis(250)
+    };
+    let result = interpret(image, method, budget, env, failures, &mut runtime, timeout);
+    runtime.close()?;
+    result
+}
+
+fn interpret(
+    image: &Image,
+    method: &Method<'_>,
+    budget: u64,
+    env: &Environment,
+    failures: &mut Vec<String>,
+    runtime: &mut Runtime<'_>,
+    timeout: Duration,
+) -> MethodResult<u64> {
+    let deadline = Instant::now() + timeout;
     let mut cpu = Cpu::new(RETURN);
     cpu.registers[0] = INSTANCE;
     cpu.registers[1] = method.sel;
-    let memory = Memory {
-        image,
-        env,
-        isa: method.isa.to_le_bytes(),
-    };
-    let mut runtime = Runtime::default();
     let mut pc = method.imp;
     // AAPCS64 leaves the condition flags unspecified at a public call boundary.
     let mut equal = None;
     for steps in 1..=budget {
-        require(Instant::now() < deadline, "wall-clock limit (250 ms)")?;
+        require(Instant::now() < deadline, "method wall-clock limit")?;
         let flow = if let Some(import) = image.gates.get(&pc) {
             runtime.dispatch(*import, &mut cpu, image, env, failures)?;
             equal = None;
@@ -41,8 +57,14 @@ pub(super) fn execute(
                     || image.contains("__stubs", pc, 4)
                     || image.contains("__objc_stubs", pc, 4))
             {
-                return Err(format!("invalid guest code address {pc:#x}"));
+                return Err(format!("invalid guest code address {pc:#x}").into());
             }
+            let memory = Memory {
+                image,
+                env,
+                isa: method.isa.to_le_bytes(),
+                labels: &runtime.label_bytes,
+            };
             let off = image.offset(pc, 4).ok_or("invalid instruction offset")?;
             let word = crate::macho::read_u32(&image.bytes, off);
             if let Some(instruction) = Instruction::decode(word) {
@@ -61,19 +83,28 @@ pub(super) fn execute(
             Flow::Branch(addr) | Flow::Return(addr) => addr,
         };
     }
-    Err(format!("instruction budget of {budget} exhausted"))
+    Err(format!("instruction budget of {budget} exhausted").into())
 }
 
 struct Memory<'a> {
     image: &'a Image,
     env: &'a Environment,
     isa: [u8; 8],
+    labels: &'a [u8],
 }
 
 impl Memory<'_> {
     fn read<const N: usize>(&self, addr: u64) -> Option<&[u8; N]> {
         if (INSTANCE..INSTANCE + 8).contains(&addr) {
             return self.isa[(addr - INSTANCE) as usize..]
+                .get(..N)?
+                .try_into()
+                .ok();
+        }
+        if let Some(index) = addr.checked_sub(LABEL_BASE) {
+            return self
+                .labels
+                .get(usize::try_from(index).ok()?..)?
                 .get(..N)?
                 .try_into()
                 .ok();
@@ -162,6 +193,22 @@ fn extra(
                 4 => memory.transfer::<4>(cpu, rd, addr, load)?,
                 _ => memory.transfer::<8>(cpu, rd, addr, load)?,
             }
+        }
+        w if w & 0xffe0_0c00 == 0x3840_0400 => {
+            // LDRB Wt, [Xn|SP], #simm9. Reject constrained-unpredictable overlap.
+            require(rn == 31 || rn != rd, "overlapping byte load and writeback")?;
+            let addr = transfer_address(r, rn, 0, off).map_err(|e| e.to_string())?;
+            let next = addr.wrapping_add_signed(i64::from(signed_field(w >> 12, 9)));
+            memory.transfer::<1>(cpu, rd, addr, true)?;
+            cpu.registers[usize::from(rn)] = next;
+        }
+        w if w & 0xffff_ffe0 == 0x1a9f_17e0 => {
+            // CSET Wd, EQ (CSINC Wd, WZR, WZR, NE).
+            write_data(
+                r,
+                rd,
+                u64::from(equal.ok_or("CSET uses undefined condition flags")?),
+            );
         }
         // AND Wd, Wn, #1 (32-bit logical immediate with immr=imms=0).
         w if w & 0xffff_fc00 == 0x1200_0000 => {

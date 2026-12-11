@@ -12,7 +12,7 @@ typedef struct {
 typedef enum { LIB_OBJC, LIB_UIKIT, LIB_CF, LIB_SYSTEM } Library;
 typedef uint64_t (*Resolve)(Library library, const char *symbol);
 
-Image load_image(uc_engine *uc, Resolve resolve);
+Image load_image(uc_engine *uc, Resolve resolve, size_t session_bytes);
 void fail(const char *format, ...) __attribute__((format(printf, 1, 2), noreturn));
 void check_uc(uc_err result, const char *operation);
 uint64_t guest_u64(uc_engine *uc, uint64_t address);
