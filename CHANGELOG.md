@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 This changelog is managed by [monochange](https://github.com/monochange/monochange).
 
+## [0.1.5](https://github.com/leptoskit/simbox/releases/tag/v0.1.5) (2026-12-11)
+
+### Features
+
+- **Render ARM64 simulator UI guests on Linux.** `simbox render` captures the initial window and one PNG per tap with an optional Unicorn/Cairo provider. The source-only SignalBoard example computes its layout in the guest and handles button actions on the emulated CPU.
+  _Owner:_ Ifiok Jr. · _Introduced in:_ [a7fe235](https://github.com/leptoskit/simbox/commit/a7fe235f4362dbd1d616d18b49f0524bc29bf58f)
+- **Execute integer equality tests from Xcode Simulator bundles.** Run the supported Objective-C XCTest equality path directly on Linux with `simbox test --env KEY=VALUE Suite.xctest`. The guest executes its ARM64 comparison, reports both integer values and the source location on failure, and returns through its own cleanup code.
+  _Owner:_ Ifiok Jr. · _Introduced in:_ [35ae915](https://github.com/leptoskit/simbox/commit/35ae915493692f40068a99bfa8dd3bc7e5218faf)
+
+### Fixes
+
+- **Run optimized ARC integer XCTest fixtures.** Run the authored Altitude XCTest suite at `-O1` and `-Os` on Linux. The XCTest interpreter supports the signed-offset ARM64 store pair used by these builds to write two 32-bit values to the guest stack.
+  _Owner:_ Ifiok Jr. · _Introduced in:_ [2aceeb4](https://github.com/leptoskit/simbox/commit/2aceeb491a882b85b64696187cdba0185c242919)
+
 ## [0.1.4](https://github.com/leptoskit/simbox/releases/tag/v0.1.4) (2026-12-11)
 
 ### Features
