@@ -36,7 +36,8 @@ fn help_text() -> String {
          Run simbox capture --help for legacy iOS window capture on Linux.\n",
         env!("CARGO_PKG_VERSION"),
         if cfg!(target_os = "linux") {
-            "On Linux: simbox build-test <SOURCE.m> --output <New.xctest> [-DNAME[=VALUE] ...]\n"
+            "On Linux: simbox build-test <SOURCE.m> --output <New.xctest> [-DNAME[=VALUE] ...]\n\
+             On Linux: simbox render --profile WxH@S --output <NEW-DIR> [--tap X,Y ...] <MACHO>\n"
         } else {
             ""
         },
@@ -58,6 +59,10 @@ fn main() {
     let mut args = env::args_os().skip(1).peekable();
     if args.next_if(|arg| arg == "capture").is_some() {
         process::exit(capture::main(args));
+    }
+    #[cfg(target_os = "linux")]
+    if args.next_if(|arg| arg == "render").is_some() {
+        process::exit(capture::render::main(args));
     }
     #[cfg(target_os = "linux")]
     if args.next_if(|arg| arg == "build-test").is_some() {

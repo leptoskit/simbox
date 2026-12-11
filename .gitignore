@@ -2,3 +2,5 @@
 /.monochange/local/
 /result
 /.direnv
+
+/providers/arm64-ui/simbox-arm64-ui

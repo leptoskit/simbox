@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios-simulator ]
+install-name: '/usr/lib/libobjc.A.dylib'
+exports:
+  - targets: [ arm64-ios-simulator ]
+    symbols: [ _objc_msgSend, _objc_alloc, _objc_alloc_init, __objc_empty_cache ]
+    objc-classes: [ NSObject ]
+...

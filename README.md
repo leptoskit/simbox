@@ -73,6 +73,14 @@ runtime and graphics tools. The [capture guide](docs/legacy-capture.md) covers
 manual setup and includes [phone and tablet screenshots](docs/legacy-capture.md#signal-screenshots)
 and an [SDK-free fixture recipe](docs/legacy-capture.md#build-and-capture-the-sdk-free-fixture).
 
+### ARM64 simulator UI on Linux
+
+From a source checkout, `simbox render --profile 393x852@3 --output frames Guest`
+captures a simulator-targeted ARM64 guest with an optional Unicorn/Cairo provider.
+Each `--tap X,Y` adds a frame after input at framebuffer pixel coordinates.
+The [ARM64 UI guide](docs/arm64-ui.md) includes the provider build and an SDK-free
+phone and tablet replay with the original SignalBoard guest.
+
 ## Experimental XCTest support
 
 Starting with v0.1.3, `simbox test Suite.xctest` runs a narrow profile of

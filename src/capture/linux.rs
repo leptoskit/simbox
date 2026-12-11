@@ -79,6 +79,7 @@ pub(super) fn run(options: Options) -> Result<()> {
     let screen = "1024x1100x24";
     let mut xserver = Process::spawn(
         Command::new("Xvfb")
+            .stdin(Stdio::null())
             .args([
                 "-displayfd",
                 "1",
@@ -225,7 +226,6 @@ struct Process {
 impl Process {
     fn spawn(command: &mut Command, name: &'static str) -> Result<Self> {
         let child = command
-            .stdin(Stdio::null())
             .process_group(0)
             .spawn()
             .map_err(|error| format!("cannot start {name}: {error}"))?;
@@ -290,6 +290,7 @@ impl Session {
     fn command(&self, tool: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(tool);
         command
+            .stdin(Stdio::null())
             .env("DISPLAY", &self.display)
             .env("XAUTHORITY", &self.auth)
             .env("LC_ALL", "C");
@@ -402,7 +403,7 @@ impl Session {
         }
     }
 
-    fn capture(&mut self, runtime: &mut Process, options: &Options, mut png: &File) -> Result<()> {
+    fn capture(&mut self, runtime: &mut Process, options: &Options, png: &File) -> Result<()> {
         let size = options.device.size(options.orientation);
         let window = self.window(runtime, size)?;
         self.settle(runtime, options.settle)?;
@@ -455,23 +456,44 @@ impl Session {
                 &log,
             ));
         }
-        png.seek(SeekFrom::Start(0))?;
-        let mut header = [0; 24];
-        png.read_exact(&mut header)
-            .map_err(|error| format!("cannot read captured PNG header: {error}"))?;
-        if &header[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"
-            || header[16..20] != size.0.to_be_bytes()
-            || header[20..24] != size.1.to_be_bytes()
-        {
-            return Err(format!("capture did not produce a {}x{} PNG", size.0, size.1).into());
-        }
-        png.seek(SeekFrom::End(-12))?;
-        let mut end = [0; 12];
-        png.read_exact(&mut end)?;
-        if &end != b"\0\0\0\0IEND\xae\x42\x60\x82" {
-            return Err("captured PNG is incomplete".into());
-        }
+        verify_png(png, size)?;
         self.check(runtime, stage)
+    }
+}
+
+pub(super) fn verify_png(mut png: &File, size: (u32, u32)) -> Result<()> {
+    png.seek(SeekFrom::Start(0))?;
+    let mut header = [0; 24];
+    png.read_exact(&mut header)
+        .map_err(|error| format!("cannot read captured PNG header: {error}"))?;
+    if &header[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"
+        || header[16..20] != size.0.to_be_bytes()
+        || header[20..24] != size.1.to_be_bytes()
+    {
+        return Err(format!("capture did not produce a {}x{} PNG", size.0, size.1).into());
+    }
+    png.seek(SeekFrom::End(-12))?;
+    let mut end = [0; 12];
+    png.read_exact(&mut end)?;
+    if &end != b"\0\0\0\0IEND\xae\x42\x60\x82" {
+        return Err("captured PNG is incomplete".into());
+    }
+    Ok(())
+}
+
+/// Supervise the headless renderer with the same deadline and group cleanup as window capture.
+pub(super) fn run_provider(command: &mut Command) -> Result<()> {
+    let budget = Budget::new(Duration::from_secs(30))?;
+    let mut process = Process::spawn(command, "ARM64 UI provider")?;
+    loop {
+        budget.check("rendering guest UI")?;
+        if let Some(status) = process.status()? {
+            if !status.success() {
+                return Err(format!("ARM64 UI provider exited with {status}").into());
+            }
+            return Ok(());
+        }
+        thread::sleep(POLL);
     }
 }
 
