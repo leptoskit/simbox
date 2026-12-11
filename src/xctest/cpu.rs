@@ -79,6 +79,7 @@ fn extra(
     let rd = (word & 31) as u8;
     let rn = ((word >> 5) & 31) as u8;
     let rel = |value, bits| pc.wrapping_add_signed(i64::from(signed_field(value, bits)) * 4);
+    let unsupported = || format!("unsupported arm64 instruction {word:#010x} at {pc:#x}");
     let r = &mut cpu.registers;
     let mut flow = Flow::Next;
     match word {
@@ -118,10 +119,16 @@ fn extra(
             .ok_or_else(|| format!("invalid guest load at {addr:#x}"))?;
             write_data(r, rd, value);
         }
-        w if w & 0xff80_001f == 0x7100_001f => {
-            // CMP Wn/WSP, immediate
+        w if w & 0x7f80_001f == 0x7100_001f => {
+            // CMP Wn/WSP or Xn/SP, immediate. Rn = 31 reads the stack pointer.
             let imm = ((w >> 10) & 4095) << (((w >> 22) & 1) * 12);
-            *equal = Some(r[usize::from(rn)] as u32 == imm);
+            *equal = Some(compare_equal(w, r[usize::from(rn)], u64::from(imm)));
+        }
+        w if w & 0x7f20_001f == 0x6b00_001f => {
+            // CMP Wn, Wm or Xn, Xm (shifted register). Rn/Rm = 31 reads zero.
+            let rm = ((w >> 16) & 31) as u8;
+            let rhs = shift_compare_operand(w, read_data(r, rm)).ok_or_else(unsupported)?;
+            *equal = Some(compare_equal(w, read_data(r, rn), rhs));
         }
         w if w & 0xff00_001e == 0x5400_0000 => {
             // B.EQ, B.NE
@@ -168,11 +175,33 @@ fn extra(
                 .map_err(|e| e.to_string())?;
             cpu.registers[31] = sp;
         }
-        _ => {
-            return Err(format!(
-                "unsupported arm64 instruction {word:#010x} at {pc:#x}"
-            ))
-        }
+        _ => return Err(unsupported()),
     }
     Ok(flow)
+}
+
+// SUBS to the zero register sets Z when subtraction at the operand width yields zero.
+fn compare_equal(word: u32, lhs: u64, rhs: u64) -> bool {
+    if word >> 31 == 0 {
+        lhs as u32 == rhs as u32
+    } else {
+        lhs == rhs
+    }
+}
+
+fn shift_compare_operand(word: u32, value: u64) -> Option<u64> {
+    let shift = (word >> 22) & 3;
+    let amount = (word >> 10) & 63;
+    // Checked W shifts reject imm6[5]. Shift type 3 is unallocated.
+    match (word >> 31, shift) {
+        (0, 0) => (value as u32).checked_shl(amount).map(u64::from),
+        (0, 1) => (value as u32).checked_shr(amount).map(u64::from),
+        (0, 2) => (value as i32)
+            .checked_shr(amount)
+            .map(|v| u64::from(v as u32)),
+        (1, 0) => Some(value << amount),
+        (1, 1) => Some(value >> amount),
+        (1, 2) => Some(((value as i64) >> amount) as u64),
+        _ => None,
+    }
 }

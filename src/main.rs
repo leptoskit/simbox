@@ -9,6 +9,8 @@ use simbox::Program;
 use simbox::RunOptions;
 use simbox::Step;
 
+#[cfg(target_os = "linux")]
+mod build_test;
 #[cfg(unix)]
 mod bundle;
 mod capture;
@@ -22,7 +24,7 @@ fn help_text() -> String {
          Usage: simbox [OPTIONS] <FILE>\n\
          \x20      simbox capture [OPTIONS] --output <PNG> <APP>\n\
          \n\
-         On Unix: simbox test [--max-steps N] <Suite.xctest>\n\
+         On Unix: simbox test [--max-steps N] <Suite.xctest>\n{}
          \n\
          Options:\n\
          \x20 -t, --trace          print each executed instruction\n\
@@ -31,6 +33,11 @@ fn help_text() -> String {
          \n\
          Run simbox capture --help for legacy iOS window capture on Linux.\n",
         env!("CARGO_PKG_VERSION"),
+        if cfg!(target_os = "linux") {
+            "On Linux: simbox build-test <SOURCE.m> --output <New.xctest> [-DNAME[=VALUE] ...]\n"
+        } else {
+            ""
+        },
         RunOptions::DEFAULT_MAX_STEPS,
     )
 }
@@ -45,6 +52,10 @@ fn main() {
     let mut args = env::args_os().skip(1).peekable();
     if args.next_if(|arg| arg == "capture").is_some() {
         process::exit(capture::main(args));
+    }
+    #[cfg(target_os = "linux")]
+    if args.next_if(|arg| arg == "build-test").is_some() {
+        process::exit(build_test::main(args));
     }
     #[cfg(unix)]
     let test = args.next_if(|arg| arg == "test").is_some();

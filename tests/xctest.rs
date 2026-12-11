@@ -94,6 +94,94 @@ fn passes_and_reports_guest_failure_without_losing_the_control_case() {
 }
 
 #[test]
+fn compares_word_and_wide_operands_at_their_encoded_widths() {
+    if !common::llvm_available() {
+        return;
+    }
+    let equal = Fixture::compile(
+        "compare-equal",
+        &["-DREGISTER_SAMPLE=-7", "-DWIDE_SAMPLE=7UL"],
+    );
+    let output = equal.run(&[], 0);
+    for method in [
+        "testRegisterCompare",
+        "testWideImmediateCompare",
+        "testWideRegisterCompare",
+        "testCompareEncodings",
+        "testControl",
+    ] {
+        assert!(
+            output.contains(&format!("PASS GaugeTests.{method}")),
+            "{output}"
+        );
+    }
+    assert!(
+        output.contains("total=6 passed=6 failed=0 unsupported=0"),
+        "{output}"
+    );
+
+    // The wide operands have the same low 32 bits as the reference value 7.
+    let different = Fixture::compile(
+        "compare-different",
+        &["-DREGISTER_SAMPLE=-8", "-DWIDE_SAMPLE=0x100000007UL"],
+    );
+    let output = different.run(&[], 1);
+    for (method, description) in [
+        ("testRegisterCompare", "word registers differ"),
+        (
+            "testWideImmediateCompare",
+            "wide register differs from immediate",
+        ),
+        ("testWideRegisterCompare", "wide registers differ"),
+    ] {
+        assert!(
+            output.contains(&format!("FAIL GaugeTests.{method}")),
+            "{output}"
+        );
+        assert!(output.contains(description), "{output}");
+    }
+    assert!(
+        output.contains("PASS GaugeTests.testCompareEncodings"),
+        "{output}"
+    );
+    assert!(output.contains("PASS GaugeTests.testControl"), "{output}");
+    assert!(
+        output.contains("total=6 passed=3 failed=3 unsupported=0"),
+        "{output}"
+    );
+}
+
+#[test]
+fn rejects_invalid_compare_encodings_and_other_flag_consumers() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("compare-rejected", &[]);
+    let executable = suite.suite().join("Probe");
+    let mut bytes = fs::read(&executable).unwrap();
+    let text = section(&bytes, b"__text");
+    common::write_u32(&mut bytes, text.start, 0x6b00_001f); // CMP W0, W0
+    for word in [
+        0x6b09_811f, // Unallocated W CMP with LSL #32
+        0xebc9_011f, // Unallocated X CMP with shift type 3
+        0xeb29_611f, // CMP X8, X9, UXTX (extended register)
+        0xeb09_0108, // SUBS X8, X8, X9
+        0x5400_002b, // B.LT
+        0x9a89_0108, // CSEL X8, X8, X9, EQ
+    ] {
+        common::write_u32(&mut bytes, text.start + 4, word);
+        fs::write(&executable, &bytes).unwrap();
+        let output = suite.run(&[], 2);
+        assert!(
+            output.contains(&format!("unsupported arm64 instruction {word:#010x}"))
+                && output.contains("PASS GaugeTests.testControl")
+                && output.contains("total=2 passed=1 failed=0 unsupported=1"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn discovers_renamed_stripped_methods_and_enforces_per_method_budgets() {
     if !common::llvm_available() {
         return;

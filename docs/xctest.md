@@ -1,6 +1,31 @@
 # Run an Objective-C logic test on Linux
 
-`simbox test Suite.xctest` discovers and executes synchronous Objective-C test methods from a thin ARM64 iOS Simulator bundle. Simbox interprets the test bodies and the linked message-send stub on Linux. The only callable framework method records an assertion against the current test.
+`simbox test Suite.xctest` discovers and executes synchronous Objective-C test methods from a thin ARM64 iOS Simulator bundle. Simbox interprets the test bodies and the linked message-send stub on Linux. The only callable framework method records a failure against the current test.
+
+## Build a test from Objective-C source
+
+On Linux, `simbox build-test` compiles one caller-owned `.m` file into a new flat `.xctest` bundle. The static release binary and the Nix package both embed the independently authored, Unlicense header. [XCTest.h](../src/build_test/include/XCTest/XCTest.h)
+
+The build needs standalone `clang` and Mach-O `ld64.lld` with `-objc_relative_method_lists`. The commands below were verified with Clang 18.1.3 and LLD 21.1.8. Use `CLANG` and `LD64_LLD` to select tool executables. Running the resulting bundle only needs Simbox.
+
+Run the example from the repository root. [ReadingTests.m](../examples/ReadingTests.m)
+
+```sh
+simbox build-test examples/ReadingTests.m --output build/Seven.xctest
+simbox build-test examples/ReadingTests.m --output build/Eight.xctest -DREADING=8
+simbox test build/Seven.xctest
+simbox test build/Eight.xctest
+```
+
+The command accepts repeatable `-DNAME[=VALUE]` definitions. It creates missing output parents and publishes the complete bundle at a path that must be new. With a reading of 7, both methods pass and `simbox test` exits 0. A reading of 8 records three failures in order, runs the rest of `testReading`, and passes `testControl`. The process exits 1.
+
+### Source profile
+
+- Import `<XCTest/XCTest.h>`, declare a direct `XCTestCase` subclass, and implement synchronous `- (void)testName` methods with no explicit arguments. The build uses Clang Objective-C without ARC, Objective-C exceptions, system headers, or an Apple SDK. Clang treats warnings as errors.
+- Use `XCTAssertEqual(left, right[, description])`, `XCTAssertTrue(value[, description])`, and `XCTAssertFalse(value[, description])` as statements. Equality uses C integer promotions and the usual arithmetic conversions. True accepts any nonzero value and false accepts zero. The assertions evaluate each operand once. C leaves the order of equality operands unspecified, so keep their side effects independent.
+- The header accepts `_Bool`, `char`, and signed and unsigned `char`, `short`, `int`, `long`, and `long long`, including aliases and enums compatible with those types. Clang rejects floats, pointers, Objective-C objects, and extended integers. The runner still needs to support the emitted instructions and reports unsupported code with exit status 2.
+- Omit the description for a default such as `XCTAssertEqual failed`, or supply a constant ASCII Objective-C string such as `@"reading out of range"`. The message is used verbatim, including percent signs. Clang rejects formatting arguments, C strings, and runtime string expressions. The runner rejects emitted strings containing non-ASCII bytes or embedded NULs. Clang may remove a description when it proves the assertion passes.
+- Failure diagnostics use the source's `__FILE__` and `__LINE__`. Pass a relative ASCII source path to keep the host working directory out of these diagnostics. Clang reserves a leading `@` in the filename for response-file expansion.
 
 ## Reproduce the fixture
 
@@ -31,7 +56,7 @@ The guest supplies the description, file, line and expected flag. A recorded fai
 - A simulator `MH_BUNDLE` linked with classic pointer rebases and flat-namespace binds. The loader applies a slide and eagerly resolves the supported lazy message-send binding. It accepts only the section layout and imports needed for these bundles.
 - Direct `XCTestCase` subclasses with relative Objective-C method lists. Each instance method must have a selector starting with `test`, take no explicit arguments and return void. Discovery follows the class list, superclass binding, class metadata, selector references and relative implementation offsets. Discovery rejects lifecycle overrides, extra methods, class methods and ivars before running tests.
 - Each invocation starts at its discovered implementation with a fresh receiver, registers, condition state, 64 KiB stack and failure log. The fixed-up image is immutable during execution. Guest stores go to the private stack. Instruction fetch stays inside the marked text and stub sections.
-- The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, CMP W immediate, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register and stack pair prologues/epilogues. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
+- The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, W/X immediate and shifted-register CMP, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register and stack pair prologues/epilogues. Only B.EQ and B.NE consume the comparison flag. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
 - Up to 256 test methods per bundle. Each method has a 250 ms wall-clock deadline and a 1,024-step ceiling. `--max-steps N` can lower the ceiling. A method that encounters an unsupported instruction, message, memory access or execution limit reports `UNSUPPORTED`. Other discovered methods still run. Any unsupported outcome takes exit status 2, including discovery errors.
 
 The runner checks method implementation addresses against `LC_FUNCTION_STARTS` before it reports any results. It limits manifest traversal to 4,096 events, 32 collection levels and 512 KiB of decoded strings and data.
