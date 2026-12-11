@@ -30,3 +30,6 @@ pub use interpreter::RunOptions;
 pub use interpreter::Step;
 pub use macho::Program;
 pub use macho::SimulatorTargetError;
+
+#[cfg(unix)]
+pub mod xctest;

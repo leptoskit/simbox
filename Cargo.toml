@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [target.'cfg(unix)'.dependencies]
 # plist 1.8 raises its MSRV above Rust 1.74.
-plist = { version = "~1.7.4", default-features = false }
+plist = { version = "~1.7.4", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

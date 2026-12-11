@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -18,29 +18,14 @@ jobs:
 
       - name: Set up LLVM for the Mach-O fixture
         run: |
-          llvm_bin=$(mktemp -d "$RUNNER_TEMP/simbox-llvm.XXXXXX")
-          export PATH="$llvm_bin:$PATH"
-
-          expose_llvm_tools() {
-            for tool in clang ld64.lld; do
-              if command -v "$tool" >/dev/null; then
-                continue
-              fi
-              for candidate in /usr/lib/llvm-*/bin/"$tool" /usr/bin/"$tool"-[0-9]*; do
-                if [ -x "$candidate" ]; then
-                  ln -s "$candidate" "$llvm_bin/$tool"
-                  break
-                fi
-              done
-            done
-          }
-
-          expose_llvm_tools
-          if ! command -v clang >/dev/null || ! command -v ld64.lld >/dev/null; then
+          # The XCTest fixture uses LLD's relative Objective-C method lists.
+          if [[ ! -x /usr/bin/clang-18 || ! -x /usr/lib/llvm-19/bin/ld64.lld ]]; then
             sudo apt-get update
-            sudo apt-get install -y clang lld
-            expose_llvm_tools
+            sudo apt-get install --no-install-recommends -y clang-18 lld-19
           fi
+          llvm_bin=$(mktemp -d "$RUNNER_TEMP/simbox-llvm.XXXXXX")
+          ln -s /usr/bin/clang-18 "$llvm_bin/clang"
+          ln -s /usr/lib/llvm-19/bin/ld64.lld "$llvm_bin/ld64.lld"
           echo "$llvm_bin" >> "$GITHUB_PATH"
 
       - name: Format

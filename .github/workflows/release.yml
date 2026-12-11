@@ -101,8 +101,15 @@ jobs:
       - name: Install Rust and the Mach-O fixture toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET" --component rust-src
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang-18 lld-18
+          # The XCTest fixture uses LLD's relative Objective-C method lists.
+          if [[ ! -x /usr/bin/clang-18 || ! -x /usr/lib/llvm-19/bin/ld64.lld ]]; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y clang-18 lld-19
+          fi
+          llvm_bin=$(mktemp -d "$RUNNER_TEMP/simbox-llvm.XXXXXX")
+          ln -s /usr/bin/clang-18 "$llvm_bin/clang"
+          ln -s /usr/lib/llvm-19/bin/ld64.lld "$llvm_bin/ld64.lld"
+          echo "$llvm_bin" >> "$GITHUB_PATH"
 
       - name: Build, archive, and exercise the extracted executable
         run: |
@@ -125,7 +132,7 @@ jobs:
             echo "::error::The extracted executable requires a dynamic loader or shared library."
             exit 1
           fi
-          clang-18 --target=arm64-apple-macos11 --ld-path=/usr/lib/llvm-18/bin/ld64.lld \
+          clang --target=arm64-apple-macos11 --ld-path="$(command -v ld64.lld)" \
             -nostdlib -Wl,-e,_main -Wl,-platform_version,macos,11.0,11.0 \
             tests/fixtures/movz_add_ret.s -o smoke/arithmetic
           help=$("$executable" --help)
@@ -133,6 +140,40 @@ jobs:
           result=$("$executable" smoke/arithmetic)
           printf '%s\n' "$result"
           test "${result##*$'\n'}" = '3 steps; x0 = 42 (0x2a)'
+
+      - name: Run SDK-free XCTest bundles with the extracted executable
+        run: |
+          executable="smoke/simbox-$TAG-$TARGET/simbox"
+
+          check_xctest() {
+            local variant=$1 expected_status=$2 status=0 output expected
+            shift 2
+            output=$(PATH='' "$executable" test "smoke/$variant/Probe.xctest" 2>&1) || status=$?
+            printf '%s (exit %s)\n%s\n' "$variant" "$status" "$output"
+            if [[ "$status" != "$expected_status" ]]; then
+              echo "::error::$variant XCTest exit status was $status, expected $expected_status."
+              return 1
+            fi
+            for expected in "$@"; do
+              if ! grep -Fq -- "$expected" <<< "$output"; then
+                echo "::error::$variant XCTest output is missing '$expected'."
+                return 1
+              fi
+            done
+          }
+
+          unset SDKROOT
+          bash tests/fixtures/xctest/build.sh smoke/baseline
+          check_xctest baseline 0 'PASS GaugeTests.testReading steps=' 'PASS GaugeTests.testControl steps=' \
+            'total=2 passed=2 failed=0 unsupported=0'
+
+          bash tests/fixtures/xctest/build.sh smoke/changed -DSAMPLE=8
+          check_xctest changed 1 'FAIL GaugeTests.testReading steps=' 'PASS GaugeTests.testControl steps=' \
+            'Cases.m:35: reading out of range (expected=true)' 'total=2 passed=1 failed=1 unsupported=0'
+
+          bash tests/fixtures/xctest/build.sh smoke/spin -DSPIN
+          check_xctest spin 2 'UNSUPPORTED GaugeTests.testControl: instruction budget of 1024 exhausted' \
+            'PASS GaugeTests.testReading steps=' 'total=2 passed=1 failed=0 unsupported=1'
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

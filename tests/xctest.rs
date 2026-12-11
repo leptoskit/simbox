@@ -1,0 +1,279 @@
+#![cfg(unix)]
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn compile(label: &str, defines: &[&str]) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("xctest-{label}-{}", std::process::id()));
+        let output = Command::new("bash")
+            .arg("tests/fixtures/xctest/build.sh")
+            .arg(&root)
+            .args(defines)
+            .env_remove("SDKROOT")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        Self(root)
+    }
+    fn suite(&self) -> PathBuf {
+        self.0.join("Probe.xctest")
+    }
+    fn run(&self, args: &[&str], status: i32) -> String {
+        // An empty search path proves simbox resolves all metadata and bindings itself.
+        let output = Command::new(env!("CARGO_BIN_EXE_simbox"))
+            .arg("test")
+            .args(args)
+            .arg(self.suite())
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        format!(
+            "{}{}",
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap()
+        )
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn passes_and_reports_guest_failure_without_losing_the_control_case() {
+    if !common::llvm_available() {
+        return;
+    }
+    let baseline = Fixture::compile("baseline", &[]);
+    let output = baseline.run(&[], 0);
+    assert!(
+        output.contains("PASS GaugeTests.testReading")
+            && output.contains("PASS GaugeTests.testControl"),
+        "{output}"
+    );
+    let changed = Fixture::compile("changed", &["-DSAMPLE=8"]);
+    let base_bytes = fs::read(baseline.suite().join("Probe")).unwrap();
+    let changed_bytes = fs::read(changed.suite().join("Probe")).unwrap();
+    assert_eq!(
+        &base_bytes[section(&base_bytes, b"__text")],
+        &changed_bytes[section(&changed_bytes, b"__text")]
+    );
+    let output = changed.run(&[], 1);
+    assert!(
+        output.contains("FAIL GaugeTests.testReading")
+            && output.contains("PASS GaugeTests.testControl"),
+        "{output}"
+    );
+    assert_eq!(
+        output
+            .matches("Cases.m:35: reading out of range (expected=true)")
+            .count(),
+        1,
+        "{output}"
+    );
+    assert!(
+        output.contains("total=2 passed=1 failed=1 unsupported=0"),
+        "{output}"
+    );
+    let negative = Fixture::compile("negative", &["-DSAMPLE=-1"]);
+    let output = negative.run(&[], 1);
+    assert!(
+        output.contains("Cases.m:44: negative reading")
+            && output.contains("total=2 passed=0 failed=2"),
+        "{output}"
+    );
+}
+
+#[test]
+fn discovers_renamed_stripped_methods_and_enforces_per_method_budgets() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile(
+        "renamed",
+        &["-DCASE_CLASS=DialTests", "-DCASE_METHOD=testNeedle"],
+    );
+    let output = suite.run(&[], 0);
+    assert!(
+        output.contains("PASS DialTests.testNeedle")
+            && output.contains("PASS DialTests.testControl"),
+        "{output}"
+    );
+    let output = suite.run(&["--max-steps", "1"], 2);
+    assert_eq!(
+        output.matches("instruction budget of 1 exhausted").count(),
+        2,
+        "{output}"
+    );
+}
+
+#[test]
+fn rejects_unsupported_behavior_explicitly() {
+    if !common::llvm_available() {
+        return;
+    }
+    for (label, flag, expected) in [
+        (
+            "message",
+            "-DEXTRA_MESSAGE",
+            "unsupported selector unavailableOperation",
+        ),
+        ("spin", "-DSPIN", "instruction budget of 1024 exhausted"),
+        ("setup", "-DSETUP", "GaugeTests.setUp outside test-only"),
+    ] {
+        let suite = Fixture::compile(label, &[flag]);
+        let output = suite.run(&[], 2);
+        assert!(output.contains(expected), "{output}");
+        if label == "setup" {
+            assert!(!output.contains("PASS "));
+        } else {
+            assert!(
+                output.contains("total=2 passed=1 failed=0 unsupported=1"),
+                "{output}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_unrecognized_imports_and_truncated_fixups_before_execution() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("damaged", &[]);
+    let executable = suite.suite().join("Probe");
+    let mut bytes = fs::read(&executable).unwrap();
+    let original = bytes.clone();
+    let mut pos = 32;
+    while u32_at(&bytes, pos) != 0x8000_0022 {
+        pos += u32_at(&bytes, pos + 4) as usize;
+    }
+    let bind = u32_at(&bytes, pos + 16) as usize;
+    let len = u32_at(&bytes, pos + 20) as usize;
+    let name = b"__objc_empty_cache";
+    let symbol = bytes[bind..bind + len]
+        .windows(name.len())
+        .position(|s| s == name)
+        .unwrap();
+    bytes[bind + symbol] = b'Z';
+    fs::write(&executable, &bytes).unwrap();
+    assert!(suite
+        .run(&[], 2)
+        .contains("unsupported import Z_objc_empty_cache"));
+
+    bytes = original;
+    let rebase = u32_at(&bytes, pos + 8) as usize;
+    // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB followed by an unterminated ULEB.
+    bytes[rebase..rebase + 2].copy_from_slice(&[0x21, 0x80]);
+    bytes[pos + 12..pos + 16].copy_from_slice(&2u32.to_le_bytes());
+    fs::write(&executable, bytes).unwrap();
+    assert!(suite.run(&[], 2).contains("truncated dyld opcode"));
+}
+
+fn u32_at(bytes: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+}
+
+#[test]
+fn rejects_invalid_method_targets_and_guest_writes_to_metadata() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("protected", &[]);
+    let executable = suite.suite().join("Probe");
+    let original = fs::read(&executable).unwrap();
+    let field = section(&original, b"__objc_methlist").start + 8 + 8;
+    // Relative IMP field and implementation are in the same __TEXT mapping.
+    let imp = field
+        .checked_add_signed(u32_at(&original, field) as i32 as isize)
+        .unwrap();
+    let mut bytes = original.clone();
+    bytes[imp..imp + 4].copy_from_slice(&0xb900_0020u32.to_le_bytes()); // str w0, [x1] (_cmd)
+    fs::write(&executable, bytes).unwrap();
+    let output = suite.run(&[], 2);
+    assert!(
+        output.contains("invalid 4-byte memory access")
+            && output.contains("PASS GaugeTests.testControl"),
+        "{output}"
+    );
+    let mut bytes = original;
+    bytes[field..field + 4].copy_from_slice(&0i32.to_le_bytes()); // points into the method list
+    fs::write(&executable, bytes).unwrap();
+    let output = suite.run(&[], 2);
+    assert!(
+        output.contains("invalid method implementation") && !output.contains("PASS "),
+        "{output}"
+    );
+}
+
+#[test]
+fn treats_undefined_flags_as_unsupported_and_keeps_diagnostics_on_one_line() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("diagnostics", &["-DSAMPLE=8"]);
+    let executable = suite.suite().join("Probe");
+    let mut bytes = fs::read(&executable).unwrap();
+    let text = section(&bytes, b"__text");
+    let description = b"reading out of range";
+    let at = bytes
+        .windows(description.len())
+        .position(|s| s == description)
+        .unwrap();
+    bytes[at + "reading".len()] = b'\n';
+    fs::write(&executable, &bytes).unwrap();
+    let failure = suite.run(&[], 1);
+    assert!(failure.contains(r"reading\nout of range"));
+    assert!(!failure.lines().any(|row| row.starts_with("out of range")));
+
+    // B.EQ to the next instruction still consumes flags at method entry.
+    bytes[text.start..text.start + 4].copy_from_slice(&0x5400_0020_u32.to_le_bytes());
+    fs::write(executable, bytes).unwrap();
+    let output = suite.run(&[], 2);
+    assert!(
+        output.contains("branch uses undefined condition flags"),
+        "{output}"
+    );
+}
+
+#[test]
+fn rejects_runner_configuration_without_a_compiler() {
+    let output = Command::new(env!("CARGO_BIN_EXE_simbox"))
+        .args(["test", "Suite.xctestrun"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("expected an .xctest directory"));
+}
+
+// Inspect the compiler-built fixture independently of the loader under test.
+fn section(bytes: &[u8], name: &[u8]) -> std::ops::Range<usize> {
+    let mut command = 32;
+    for _ in 0..u32_at(bytes, 16) {
+        if u32_at(bytes, command) == 0x19 {
+            for i in 0..u32_at(bytes, command + 64) as usize {
+                let sec = command + 72 + i * 80;
+                let key = bytes[sec..sec + 16].split(|&b| b == 0).next().unwrap();
+                if key == name {
+                    let off = u32_at(bytes, sec + 48) as usize;
+                    let size =
+                        u64::from_le_bytes(bytes[sec + 40..sec + 48].try_into().unwrap()) as usize;
+                    return off..off + size;
+                }
+            }
+        }
+        command += u32_at(bytes, command + 4) as usize;
+    }
+    panic!("missing fixture section {name:?}")
+}
