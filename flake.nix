@@ -23,6 +23,7 @@
         {
           default = simbox;
           inherit simbox;
+          simbox-render = pkgs.callPackage ./nix/arm64-ui.nix { inherit simbox; };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           simbox-capture = pkgs.callPackage ./nix/capture.nix {
