@@ -105,7 +105,19 @@ pub enum Error {
         /// The raw 32-bit instruction word.
         word: u32,
     },
-    /// The instruction budget was exhausted before `RET`.
+    /// A Mach-O segment overlaps the reserved guest stack.
+    StackOverlap,
+    /// A control transfer targets an unaligned or unmapped instruction.
+    InvalidBranch { offset: u64, address: u64 },
+    /// The entire memory transfer must fit inside the guest stack.
+    InvalidMemoryAccess {
+        offset: u64,
+        address: u64,
+        size: usize,
+    },
+    /// An SP-relative transfer requires a 16-byte-aligned SP.
+    UnalignedStackPointer { offset: u64, sp: u64 },
+    /// The instruction budget was exhausted before returning from the entry.
     StepLimitExceeded {
         /// The configured maximum number of instructions.
         limit: u64,
@@ -223,6 +235,10 @@ impl fmt::Display for Error {
                     "unsupported arm64 instruction 0x{word:08x} at file offset 0x{offset:x}"
                 )
             }
+            Error::StackOverlap => f.write_str("Mach-O segment overlaps the reserved guest stack"),
+            Error::InvalidBranch { offset, address } => write!(f, "invalid guest branch target 0x{address:x} at file offset 0x{offset:x}"),
+            Error::InvalidMemoryAccess { offset, address, size } => write!(f, "{size}-byte access at guest address 0x{address:x} outside stack at file offset 0x{offset:x}"),
+            Error::UnalignedStackPointer { offset, sp } => write!(f, "unaligned guest SP 0x{sp:x} at file offset 0x{offset:x}"),
             Error::StepLimitExceeded { limit, offset } => {
                 write!(
                     f,

@@ -1,9 +1,9 @@
 # simbox
 
-An experimental first milestone for running a tiny, bounded piece of an arm64
-Mach-O executable on Linux. `simbox` parses a thin little-endian arm64 image,
-resolves `LC_MAIN` into its executable text, and interprets a small documented
-instruction subset over a private register file.
+Simbox runs a subset of freestanding ARM64 Mach-O programs on Linux. Its
+interpreter can execute a compiled C function that calls a helper and passes
+a stack variable by pointer. The test suite builds that program with Clang
+for the iOS simulator target, using LLVM on Linux.
 
 Guest bytes are only read as little-endian instruction words. Nothing is mapped
 executable and no guest instruction runs on the host. No Apple software, VM, or
@@ -26,9 +26,12 @@ and the evidence required for later capabilities.
   section such as `__TEXT,__text`. For a segment without sections, execution
   stops at the end of its file-backed mapping.
 - `MOVZ` for W and X registers, with `LSL #0/#16/#32/#48` as allowed by width.
-- `ADD` immediate for W and X registers, with `LSL #0` or `LSL #12`.
-  Register operands are `W0`-`W30`/`X0`-`X30`; stack-pointer forms are rejected.
-- Canonical `RET X30`.
+- Immediate `ADD` for W and X registers and immediate `SUB` for X registers,
+  including stack-pointer forms.
+- PC-relative `BL`, 32-bit `CBZ`, and canonical `RET X30`. Calls and branches
+  stay within the selected code region.
+- A private 64 KiB stack, 32-bit `LDR`/`STR` with an unsigned scaled offset,
+  and 64-bit `LDP`/`STP` with a signed offset and no writeback.
 - 32-bit register writes zero-extend, and 32-bit addition wraps.
 - A default budget of 1024 instructions.
 
@@ -129,8 +132,8 @@ tools to run successfully before invoking the test suite.
 
 ## Limits
 
-- No loads, stores, branches, calls, stack, heap, relocations, dyld, syscalls,
-  Objective-C, Swift, UIKit, entitlements, or code signing.
+- Guest data access is limited to the stack. Heap allocation, dynamic loading,
+  system calls, UIKit and XCTest remain future work.
 - No host memory mapping or host execution of guest bytes.
 - Only the instruction subset above; other valid arm64 instructions are
   rejected, including PAC and pointer-authentication forms.
