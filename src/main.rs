@@ -113,19 +113,17 @@ fn run(cli: Cli) -> Result<(), String> {
         program.text_end()
     );
 
-    let trace = cli.trace;
-    let execution = program
-        .execute_with(
-            RunOptions {
-                max_steps: cli.max_steps,
-            },
-            |step: Step| {
-                if trace {
-                    println!("  0x{:x}  {}", step.offset, step.instruction);
-                }
-            },
-        )
-        .map_err(|error| error.to_string())?;
+    let options = RunOptions {
+        max_steps: cli.max_steps,
+    };
+    let execution = if cli.trace {
+        program.execute_with(options, |step: Step| {
+            println!("  0x{:x}  {}", step.offset, step.instruction);
+        })
+    } else {
+        program.execute_with(options, |_| {})
+    }
+    .map_err(|error| error.to_string())?;
 
     println!(
         "{} steps; x0 = {} (0x{:x})",

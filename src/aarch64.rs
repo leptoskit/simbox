@@ -78,6 +78,8 @@ pub enum Instruction {
 
 impl Instruction {
     /// Decodes one instruction word, returning `None` outside the supported subset.
+    // Let the interpreter consume the decoded fields without a call on every step.
+    #[inline(always)]
     pub fn decode(word: u32) -> Option<Self> {
         let sf = word & 0x8000_0000 != 0;
         let width = if sf { Width::X64 } else { Width::W32 };
