@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::aarch64::signed_field;
 use crate::interpreter::{read_data, stack_access, transfer_address, write_data, Cpu, Flow};
-use crate::Instruction;
+use crate::{Error, Instruction};
 
 use super::runtime::{Environment, Runtime, INSTANCE};
 use super::{require, Image, Method, Result};
@@ -215,6 +215,23 @@ fn extra(
             // MOV Xd, Xm (ORR Xd, XZR, Xm)
             let value = read_data(r, ((w >> 16) & 31) as u8);
             write_data(r, rd, value);
+        }
+        w if w & 0xffc0_0000 == 0x2900_0000 => {
+            // STP Wt, Wt2, [Xn|SP, #imm]: signed scaled offset, no writeback.
+            let delta = i64::from(signed_field(w >> 15, 7)) * 4;
+            let address = transfer_address(r, rn, delta, off).map_err(|e| e.to_string())?;
+            let pair = stack_access::<8>(&mut cpu.stack, address).ok_or_else(|| {
+                Error::InvalidMemoryAccess {
+                    offset: off as u64,
+                    address,
+                    size: 8,
+                }
+                .to_string()
+            })?;
+            let rt2 = ((w >> 10) & 31) as u8;
+            let low = u64::from(read_data(r, rd) as u32);
+            let high = u64::from(read_data(r, rt2) as u32);
+            *pair = (low | (high << 32)).to_le_bytes();
         }
         w if rn == 31 && matches!(w & 0xffc0_0000, 0xa980_0000 | 0xa8c0_0000) => {
             // Stack prologue STP pre-index and epilogue LDP post-index. Reuse

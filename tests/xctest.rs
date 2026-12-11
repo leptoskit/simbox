@@ -142,46 +142,13 @@ fn executes_arc_integer_assertions_with_an_isolated_guest_environment() {
             .run(args, 0)
             .contains("total=2 passed=2 failed=0 unsupported=0"));
     }
-    let failed = suite.run(&["--env", "SUMMIT=  -11m"], 1);
-    for expected in [
-        "FAIL AltitudeTests.testSummit",
-        "PASS AltitudeTests.testHorizon",
-        "Altitude.m:31:",
-        "((altitude) equal to (target))",
-        r#"(\"-11\") is not equal to (\"17\") - check elevation"#,
-        "total=2 passed=1 failed=1 unsupported=0",
-    ] {
-        assert!(failed.contains(expected), "{failed}");
-    }
+    check_altitude_failure(&suite, "SUMMIT=  -11m");
     assert!(suite
         .run(&["--env", "SUMMIT=2147483648"], 2)
         .contains("atoi outside signed int"));
     assert!(suite
         .run(&["--env", "SUMMIT=17", "--env", "SUMMIT=3"], 2)
         .contains("duplicate guest environment key"));
-
-    // Returning from the handler still leaves guest cleanup and the epilogue.
-    // One step short of the observed failing path must remain unsupported.
-    let steps = failed
-        .lines()
-        .find_map(|line| line.strip_prefix("FAIL AltitudeTests.testSummit steps="))
-        .unwrap()
-        .parse::<u64>()
-        .unwrap();
-    let limited = suite.run(
-        &[
-            "--env",
-            "SUMMIT=-11",
-            "--max-steps",
-            &(steps - 1).to_string(),
-        ],
-        2,
-    );
-    assert!(limited.contains("Altitude.m:31:"), "{limited}");
-    assert!(
-        limited.contains("total=2 passed=1 failed=0 unsupported=1"),
-        "{limited}"
-    );
 
     // An unresolved handler on an untaken branch is inert. Reaching its
     // import stub must fail closed instead of swallowing the guest assertion.
@@ -207,12 +174,13 @@ fn executes_arc_integer_assertions_with_an_isolated_guest_environment() {
 }
 
 #[test]
-fn unsupported_ownership_and_instructions_do_not_become_passes() {
+fn rejects_a_second_arc_claim_even_after_reporting_the_guest_failure() {
     if !common::llvm_available() {
         return;
     }
     let suite = Fixture::compile("arc-ownership", &["--modern", "-DSECOND_CLAIM"]);
     let output = suite.run(&["--env", "SUMMIT=-11"], 2);
+    assert!(output.contains("Altitude.m:31:"), "{output}");
     assert!(output.contains("repeated autorelease claim"), "{output}");
     assert!(
         output.contains("PASS AltitudeTests.testHorizon"),
@@ -222,14 +190,114 @@ fn unsupported_ownership_and_instructions_do_not_become_passes() {
         output.contains("total=2 passed=1 failed=0 unsupported=1"),
         "{output}"
     );
+}
 
-    let optimized = Fixture::compile("arc-optimized", &["--modern", "-O1"]);
-    let output = optimized.run(&["--env", "SUMMIT=-11"], 2);
-    assert!(output.contains("unsupported arm64 instruction"), "{output}");
+#[test]
+fn executes_optimized_arc_integer_assertions() {
+    if !common::llvm_available() {
+        return;
+    }
+    for opt in ["-O1", "-Os"] {
+        let suite = Fixture::compile(opt, &["--modern", opt]);
+        let passed = suite.run(&["--env", "SUMMIT=17"], 0);
+        assert!(passed.contains("PASS AltitudeTests.testSummit"), "{passed}");
+        assert!(
+            passed.contains("PASS AltitudeTests.testHorizon"),
+            "{passed}"
+        );
+        assert!(
+            passed.contains("total=2 passed=2 failed=0 unsupported=0"),
+            "{passed}"
+        );
+        check_altitude_failure(&suite, "SUMMIT=-11");
+    }
+}
+
+fn check_altitude_failure(suite: &Fixture, input: &str) {
+    let failed = suite.run(&["--env", input], 1);
+    let mut lines = failed.lines();
+    let steps = lines
+        .next()
+        .unwrap()
+        .strip_prefix("FAIL AltitudeTests.testSummit steps=")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let diagnostic = concat!(
+        "  tests/fixtures/xctest/Altitude.m:31: ((altitude) equal to (target)) failed: ",
+        r#"(\"-11\") is not equal to (\"17\") - check elevation"#,
+    );
+    assert_eq!(lines.next(), Some(diagnostic));
+    assert!(lines
+        .next()
+        .unwrap()
+        .starts_with("PASS AltitudeTests.testHorizon steps="));
+    assert_eq!(
+        lines.next(),
+        Some("total=2 passed=1 failed=1 unsupported=0")
+    );
+    assert_eq!(lines.next(), None);
+
+    // One step short of returning, the failure was recorded but the run is unsupported.
+    let limited = suite.run(
+        &["--env", input, "--max-steps", &(steps - 1).to_string()],
+        2,
+    );
+    assert!(limited.contains("instruction budget"), "{limited}");
+    assert!(limited.contains(diagnostic), "{limited}");
     assert!(
-        output.contains("PASS AltitudeTests.testHorizon"),
+        limited.contains("PASS AltitudeTests.testHorizon")
+            && limited.contains("total=2 passed=1 failed=0 unsupported=1"),
+        "{limited}"
+    );
+}
+
+#[test]
+fn stores_word_pairs_at_their_encoded_width_without_changing_flags() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("word-pair", &[]);
+    let executable = suite.suite().join("Probe");
+    let mut bytes = fs::read(&executable).unwrap();
+    let text = section(&bytes, b"__text");
+    let words = [
+        0xd2d7_dde8, // MOVZ X8, #0xbeef, LSL #32
+        0x9100_0508, // ADD X8, X8, #1
+        0x7100_091f, // CMP W8, #2
+        0x293f_7fe8, // STP W8, WZR, [SP, #-8]
+        0x5400_0041, // B.NE .+8
+        0x9a89_0108, // CSEL X8, X8, X9, EQ (unsupported)
+        0xf85f_83e9, // LDUR X9, [SP, #-8]
+        0xf100_053f, // CMP X9, #1
+        0x5400_0040, // B.EQ .+8
+        0x9a89_0108, // CSEL X8, X8, X9, EQ (unsupported)
+        common::RET,
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        common::write_u32(&mut bytes, text.start + index * 4, word);
+    }
+    fs::write(&executable, &bytes).unwrap();
+    let output = suite.run(&[], 0);
+    assert!(
+        output.contains("total=2 passed=2 failed=0 unsupported=0"),
         "{output}"
     );
+
+    for word in [
+        0x293f_ffe8, // STP W8, WZR, [SP, #-4] crosses the stack end.
+        0x2900_0020, // STP W0, W0, [X1] targets the image's selector.
+    ] {
+        common::write_u32(&mut bytes, text.start + 3 * 4, word);
+        fs::write(&executable, &bytes).unwrap();
+        let output = suite.run(&[], 2);
+        assert!(
+            output.contains("invalid 8-byte memory access")
+                && output.contains("PASS GaugeTests.testControl")
+                && output.contains("total=2 passed=1 failed=0 unsupported=1"),
+            "{output}"
+        );
+    }
 }
 
 #[test]
