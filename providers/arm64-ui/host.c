@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "macho.h"
 
 #include <cairo.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 enum {
     BRIDGE = 0x200000, MSG_SEND = BRIDGE, ALLOC_INIT = BRIDGE + 4,
@@ -567,9 +569,76 @@ static int number(const char *value, int min, int max) {
     return (int)parsed;
 }
 
+/* Session stdin is a full-duplex socket. The validated image comes first,
+ * followed by little-endian button IDs. Each reply lists (ID, size, ASCII)
+ * records for buttons attached to the window and ends with an eight-byte zero. */
+static void send_buttons(FILE *reply, const Object *view) {
+    if (view->kind == BUTTON) {
+        uint8_t length = (uint8_t)strlen(view->title_label->text);
+        if (fwrite(&view->address, 8, 1, reply) != 1 || fputc(length, reply) == EOF ||
+            fwrite(view->title_label->text, 1, length, reply) != length)
+            fail("write button snapshot");
+    }
+    for (const Object *child = view->first; child; child = child->next) send_buttons(reply, child);
+}
+
+/* At half a pixel, both neighbours are equally close to the logical center. */
+static size_t nearest_pixels(double center, double pixels[2]) {
+    pixels[0] = nearbyint(center);
+    if (fabs(center - pixels[0]) != 0.5) return 1;
+    pixels[1] = center + (center - pixels[0]);
+    return 2;
+}
+
+static void tap_button(Host *host, Object *button, const char *stage) {
+    double x = button->frame.width / 2, y = button->frame.height / 2;
+    for (Object *v = button; v; v = v->parent) {
+        x += v->frame.x;
+        y += v->frame.y;
+    }
+    if (button->target && hit_test(host->window, x, y) == button) {
+        double xs[2], ys[2];
+        size_t nx = nearest_pixels(x * host->scale, xs);
+        size_t ny = nearest_pixels(y * host->scale, ys);
+        for (size_t j = 0; j < ny; ++j) {
+            for (size_t i = 0; i < nx; ++i) {
+                if (xs[i] >= 0 && xs[i] < host->width * host->scale &&
+                    ys[j] >= 0 && ys[j] < host->height * host->scale &&
+                    hit_test(host->window, xs[i] / host->scale, ys[j] / host->scale) == button) {
+                    tap(host, stage, (int)xs[i], (int)ys[j]);
+                    return;
+                }
+            }
+        }
+    }
+    fail("selected button is not the registered pointer hit");
+}
+
+static void serve_window(Host *host) {
+    FILE *reply = fdopen(dup(STDIN_FILENO), "wb");
+    if (!reply) fail("open UI session socket");
+    for (unsigned stage = 1; ; ++stage) {
+        uint64_t id = 0;
+        send_buttons(reply, host->window);
+        if (fwrite(&id, sizeof(id), 1, reply) != 1 || fflush(stdout) || fflush(reply))
+            fail("flush UI snapshot");
+        size_t bytes = fread(&id, 1, sizeof(id), stdin);
+        if (!bytes && feof(stdin)) break;
+        if (stage > 16 || bytes != sizeof(id)) fail("invalid or excessive UI tap");
+        Object *button = object_at(host, id, BUTTON);
+        char name[8];
+        snprintf(name, sizeof(name), "%03u", stage);
+        tap_button(host, button, name);
+        capture(host, name);
+    }
+    if (fclose(reply)) fail("close UI session socket");
+}
+
 int main(int argc, char **argv) {
     /* The CLI supplies a private current directory and the validated image on stdin. */
-    if (argc < 4 || argc > 36 || (argc - 4) % 2)
+    bool session = argc == 6 && !strcmp(argv[1], "--session");
+    if (session) { ++argv; --argc; }
+    if (!session && (argc < 4 || argc > 36 || (argc - 4) % 2))
         fail("usage: simbox-arm64-ui WIDTH_PT HEIGHT_PT SCALE [X_PX Y_PX ...]");
     Host host = {.width = number(argv[1], 1, 2048), .height = number(argv[2], 1, 2048),
                  .scale = number(argv[3], 1, 4), .heap_next = HEAP};
@@ -583,7 +652,7 @@ int main(int argc, char **argv) {
     check_uc(uc_mem_map(host.uc, CLASS_BASE, 4096, UC_PROT_READ), "map class tokens");
     check_uc(uc_mem_map(host.uc, HEAP, HEAP_SIZE, UC_PROT_READ | UC_PROT_WRITE), "map guest heap");
     check_uc(uc_mem_map(host.uc, STACK, STACK_SIZE, UC_PROT_READ | UC_PROT_WRITE), "map guest stack");
-    host.image = load_image(host.uc, resolve);
+    host.image = load_image(host.uc, resolve, session ? (size_t)number(argv[4], 1, 4 * 1024 * 1024) : 0);
     register_classes(&host);
     host.screen = new_object(&host, class_token(SCREEN));
     uc_hook code;
@@ -599,7 +668,8 @@ int main(int argc, char **argv) {
         fail("guest did not initialize a visible window");
 
     capture(&host, "000");
-    for (int i = 4; i < argc; i += 2) {
+    if (session) serve_window(&host);
+    for (int i = 4; !session && i < argc; i += 2) {
         char stage[8];
         snprintf(stage, sizeof(stage), "%03u", (unsigned)(i - 4) / 2 + 1);
         int x = number(argv[i], 0, host.width * host.scale - 1);

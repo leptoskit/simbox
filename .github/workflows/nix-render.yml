@@ -57,7 +57,7 @@ jobs:
           sudo apt-get "${ubuntu_sources[@]}" update
           sudo apt-get "${ubuntu_sources[@]}" install --no-install-recommends -y build-essential jq libcairo2-dev pkg-config
 
-      - name: Build and replay the packaged renderer
+      - name: Build, test and replay the packaged renderer
         env:
           EXPECTED_SYSTEM: ${{ matrix.system }}
         run: |
@@ -69,7 +69,13 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           nix shell --no-update-lock-file --inputs-from . \
             nixpkgs#llvmPackages.clang-unwrapped nixpkgs#lld \
-            -c bash examples/signal-board/build.sh "$work/SignalBoard"
+            -c bash -e -s -- "$work" <<'BUILD_FIXTURES'
+          work=$1
+          examples/signal-board/build.sh "$work/SignalBoard"
+          tests/fixtures/xctest-ui/build.sh "$work/positive"
+          tests/fixtures/xctest-ui/build.sh "$work/wrong-expected" '-DEXPECTED_LABEL="Stop signam"'
+          tests/fixtures/xctest-ui/build.sh "$work/unsupported-api" -DPROBE_UNSUPPORTED
+          BUILD_FIXTURES
 
           export PATH="$package/bin:/usr/bin:/bin"
           if command -v simbox-arm64-ui; then
@@ -84,5 +90,19 @@ jobs:
           )
           test -s "$work/standalone/000.png"
           test -s "$work/standalone/trace.jsonl"
+
+          run_compiled_test() {
+            local name=$1 expected=$2 diagnostic=$3 status=0
+            env -i "$package/bin/simbox" test --app "$work/SignalBoard" --profile 834x1194@2 \
+              "$work/$name/CompiledUI.xctest" >"$work/$name.log" 2>&1 || status=$?
+            printf '%s (exit %s)\n' "$name" "$status"
+            cat "$work/$name.log"
+            test "$status" -eq "$expected"
+            grep -Fq -- "$diagnostic" "$work/$name.log"
+          }
+
+          run_compiled_test positive 0 'total=1 passed=1 failed=0 unsupported=0'
+          run_compiled_test wrong-expected 1 'The selected button should show its updated label'
+          run_compiled_test unsupported-api 2 'unsupported selector terminate'
 
           examples/signal-board/replay.sh "$work/SignalBoard" "$work/replay"

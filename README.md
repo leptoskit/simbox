@@ -109,6 +109,11 @@ authored Altitude fixture, verified at `-O1` and `-Os`.
 
 [Build and run the example and see the supported assertions](docs/xctest.md)
 
+In a build from this source checkout, the optional Linux UI provider also supports
+`simbox test --app SignalBoard --profile 393x852@3 CompiledUI.xctest`. The compiled
+test finds a button by its label, taps it, and checks its updated label in the
+same guest window. [Build and run the UI test](docs/xctest.md#test-a-live-app-window-on-linux)
+
 ## Supported freestanding subset
 
 - Thin, 64-bit, little-endian Mach-O with `MH_EXECUTE` and `CPU_TYPE_ARM64`.

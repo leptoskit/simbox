@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios-simulator ]
+install-name: '/System/Library/Frameworks/XCTest.framework/XCTest'
+exports:
+  - targets: [ arm64-ios-simulator ]
+    objc-classes: [ XCTestCase, XCUIApplication ]
+...

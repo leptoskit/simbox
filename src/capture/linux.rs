@@ -189,13 +189,14 @@ fn display_number(server: &mut Process, response: &File, budget: &Budget) -> Res
     }
 }
 
-struct Budget {
+#[derive(Clone)]
+pub(super) struct Budget {
     deadline: Instant,
     interrupted: Arc<AtomicBool>,
 }
 
 impl Budget {
-    fn new(timeout: Duration) -> Result<Self> {
+    pub(super) fn new(timeout: Duration) -> Result<Self> {
         let interrupted = Arc::new(AtomicBool::new(false));
         for signal in [SIGINT, SIGTERM, SIGHUP] {
             signal_hook::flag::register(signal, Arc::clone(&interrupted))?;
@@ -206,7 +207,7 @@ impl Budget {
         })
     }
 
-    fn check(&self, stage: &str) -> Result<()> {
+    pub(super) fn check(&self, stage: &str) -> Result<()> {
         if self.interrupted.load(Ordering::Relaxed) {
             return Err(format!("interrupted while {stage}").into());
         }
@@ -217,14 +218,14 @@ impl Budget {
     }
 }
 
-struct Process {
+pub(super) struct Process {
     child: Child,
     name: &'static str,
     group: Option<Pid>,
 }
 
 impl Process {
-    fn spawn(command: &mut Command, name: &'static str) -> Result<Self> {
+    pub(super) fn spawn(command: &mut Command, name: &'static str) -> Result<Self> {
         let child = command
             .process_group(0)
             .spawn()
@@ -233,7 +234,7 @@ impl Process {
         Ok(Self { child, name, group })
     }
 
-    fn status(&mut self) -> Result<Option<ExitStatus>> {
+    pub(super) fn status(&mut self) -> Result<Option<ExitStatus>> {
         if let Some(group) = self.group {
             // Check before reaping so the process group ID cannot be reused before cleanup.
             let options = WaitIdOptions::NOHANG | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::interpreter::{stack_access, Cpu, STACK_BASE, STACK_END};
 
-use super::{require, Image, Import, Result};
+use super::{require, Application, Image, Import, MethodError, MethodResult, Result, Window};
 
 pub(super) const INSTANCE: u64 = 0x3000_0000;
 const ENV_BASE: u64 = 0x3100_0000;
@@ -96,20 +96,88 @@ fn atoi(input: &str) -> Result<i32> {
         .map_err(|_| "atoi outside signed int".into())
 }
 
+pub(super) const LABEL_BASE: u64 = 0x3300_0000;
+
 enum Value {
+    UninitializedApp,
+    Application,
+    LaunchedApp,
+    Buttons,
+    Button(u64),
+    Label(u64),
     Boxed(i32),
     Description(i32),
     EqualityFormat,
     Detail(String),
 }
 
-#[derive(Default)]
-pub(super) struct Runtime {
+pub(super) struct Runtime<'a> {
+    provider: Option<&'a dyn Application>,
+    window: Option<Box<dyn Window>>,
+    pub label_bytes: Vec<u8>,
     objects: BTreeMap<u64, (Value, bool)>,
     next_id: u64,
 }
 
-impl Runtime {
+impl<'a> Runtime<'a> {
+    pub fn new(provider: Option<&'a dyn Application>) -> Self {
+        Self {
+            provider,
+            window: None,
+            label_bytes: Vec::new(),
+            next_id: 0,
+            objects: BTreeMap::new(),
+        }
+    }
+
+    pub fn close(self) -> Result<()> {
+        self.window.map_or(Ok(()), |window| window.finish())
+    }
+
+    fn app_object(&mut self, class: u64, value: Value) -> Result<u64> {
+        require(
+            class == Import::AppClass.token(),
+            "unsupported allocation class",
+        )?;
+        require(
+            self.provider.is_some(),
+            "XCUIApplication requires --app and --profile",
+        )?;
+        Ok(self.allocate(value))
+    }
+
+    fn window(&mut self) -> Result<&mut (dyn Window + 'static)> {
+        self.window
+            .as_deref_mut()
+            .ok_or("UI query requires a launched application".into())
+    }
+
+    fn select(&mut self, label: Option<&str>) -> MethodResult<u64> {
+        let mut matches = self
+            .window()?
+            .buttons()
+            .iter()
+            .filter(|(_, title)| label.map_or(true, |query| query == title));
+        let first = matches.next().map(|(id, _)| *id);
+        if let Some(id) = first {
+            if matches.next().is_none() {
+                return Ok(self.allocate(Value::Button(id)));
+            }
+        }
+        let query = label.map_or_else(
+            || "sole button".to_owned(),
+            |s| format!("button with label `{s}`"),
+        );
+        let reason = if first.is_some() {
+            "ambiguous"
+        } else {
+            "missing"
+        };
+        Err(MethodError::RequiredElement(format!(
+            "{reason} required element: {query}"
+        )))
+    }
+
     fn allocate(&mut self, value: Value) -> u64 {
         // Every allocation consumes a dispatch step in the method's budget.
         let id = OBJECT_BASE + 8 * self.next_id;
@@ -152,11 +220,63 @@ impl Runtime {
         image: &Image,
         env: &Environment,
         failures: &mut Vec<String>,
-    ) -> Result<u64> {
+    ) -> MethodResult<u64> {
         let [receiver, cmd, first, second, line, expected, ..] = cpu.registers;
         let selector = image.string(cmd, &["__objc_methname"])?;
-        match selector {
-            "recordFailureWithDescription:inFile:atLine:expected:" if receiver == INSTANCE => {
+        let object = self.objects.get(&receiver).map(|(value, _)| value);
+        match (selector, object) {
+            ("alloc", _) if receiver == Import::AppClass.token() => {
+                Ok(self.app_object(receiver, Value::UninitializedApp)?)
+            }
+            ("init", Some(Value::UninitializedApp)) => {
+                self.objects.insert(receiver, (Value::Application, false));
+                Ok(receiver)
+            }
+            ("launch", Some(Value::Application)) => {
+                require(
+                    self.window.is_none(),
+                    "only one launch per method is supported",
+                )?;
+                self.window = Some(self.provider.ok_or("missing UI provider")?.launch()?);
+                self.objects.insert(receiver, (Value::LaunchedApp, false));
+                Ok(0)
+            }
+            ("buttons", Some(Value::LaunchedApp)) => Ok(self.allocate(Value::Buttons)),
+            ("objectForKeyedSubscript:", Some(Value::Buttons)) => {
+                self.select(Some(image.literal(first)?))
+            }
+            ("element", Some(Value::Buttons)) => self.select(None),
+            ("tap", Some(Value::Button(id))) => {
+                let id = *id;
+                if let Err(error) = self.window()?.tap(id) {
+                    // An interrupted exchange cannot be finished gracefully.
+                    drop(self.window.take());
+                    return Err(error.into());
+                }
+                Ok(0)
+            }
+            ("label", Some(Value::Button(id))) => {
+                let id = *id;
+                let (_, text) = self
+                    .window()?
+                    .buttons()
+                    .iter()
+                    .find(|(button, _)| *button == id)
+                    .ok_or_else(|| {
+                        MethodError::RequiredElement("selected button is missing".into())
+                    })?;
+                require(
+                    text.len() <= 159 && text.is_ascii() && !text.contains('\0'),
+                    "invalid live button label",
+                )?;
+                let text = text.clone();
+                let addr = LABEL_BASE + self.label_bytes.len() as u64;
+                self.label_bytes.extend_from_slice(text.as_bytes());
+                self.label_bytes.push(0);
+                Ok(self.allocate(Value::Label(addr)))
+            }
+            ("UTF8String", Some(Value::Label(addr))) => Ok(*addr),
+            ("recordFailureWithDescription:inFile:atLine:expected:", _) if receiver == INSTANCE => {
                 let desc = image.literal(first)?;
                 let file = image.literal(second)?;
                 failures.push(format!(
@@ -165,7 +285,7 @@ impl Runtime {
                 ));
                 Ok(0)
             }
-            "value:withObjCType:" if image.chained && receiver == Import::NSValue.token() => {
+            ("value:withObjCType:", _) if image.chained && receiver == Import::NSValue.token() => {
                 require(
                     c_string(image, env, cpu, second)? == "i",
                     "unsupported boxed value type",
@@ -177,7 +297,7 @@ impl Runtime {
                     .ok_or("invalid boxed int address")?;
                 Ok(self.allocate(Value::Boxed(i32::from_le_bytes(bytes))))
             }
-            "stringWithFormat:" if image.chained && receiver == Import::NSString.token() => {
+            ("stringWithFormat:", _) if image.chained && receiver == Import::NSString.token() => {
                 require(
                     matches!(self.value(first)?, Value::EqualityFormat),
                     "unsupported string format",
@@ -201,9 +321,7 @@ impl Runtime {
                 );
                 Ok(self.allocate(Value::Detail(detail)))
             }
-            _ => Err(format!(
-                "unsupported selector {selector} for receiver {receiver:#x}"
-            )),
+            _ => Err(format!("unsupported selector {selector} for receiver {receiver:#x}").into()),
         }
     }
 
@@ -214,7 +332,7 @@ impl Runtime {
         image: &Image,
         env: &Environment,
         failures: &mut Vec<String>,
-    ) -> Result<()> {
+    ) -> MethodResult<()> {
         let [a, b, c, d, e, f, ..] = cpu.registers;
         let sp = cpu.registers[31];
         require(
@@ -222,6 +340,7 @@ impl Runtime {
             "invalid call stack pointer",
         )?;
         let result = match import {
+            Import::AllocInit => self.app_object(a, Value::Application)?,
             Import::Getenv => {
                 let argument = c_string(image, env, cpu, a)?;
                 // Darwin ends the requested variable name at the first equals sign.
