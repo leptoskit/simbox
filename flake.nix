@@ -31,7 +31,7 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           simbox = packageFor system;
-          extra = pkgs.callPackage ./nix/checks.nix { src = simbox.src; };
+          extra = pkgs.callPackage ./nix/checks.nix { inherit (simbox) src cargoDeps; };
         in
         {
           inherit simbox;

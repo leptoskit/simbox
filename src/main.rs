@@ -9,10 +9,14 @@ use simbox::Program;
 use simbox::RunOptions;
 use simbox::Step;
 
+#[cfg(unix)]
+mod bundle;
+
 fn help_text() -> String {
     format!(
         "simbox {}\n\
-         Interpret a bounded arm64 instruction subset from a thin Mach-O executable.\n\
+         Interpret a bounded arm64 instruction subset from a thin Mach-O executable\n\
+         or a flat iOS Simulator .app bundle on Unix.\n\
          \n\
          Usage: simbox [OPTIONS] <FILE>\n\
          \n\
@@ -88,7 +92,7 @@ fn parse_args() -> Result<Option<Cli>, String> {
         }
     }
 
-    let path = path.ok_or_else(|| "missing Mach-O file argument".to_string())?;
+    let path = path.ok_or_else(|| "missing input path".to_string())?;
     Ok(Some(Cli {
         path,
         trace,
@@ -97,10 +101,23 @@ fn parse_args() -> Result<Option<Cli>, String> {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
-    let bytes = fs::read(&cli.path)
-        .map_err(|error| format!("cannot read `{}`: {error}", cli.path.display()))?;
-    let program = Program::load(&bytes)
-        .map_err(|error| format!("cannot load `{}`: {error}", cli.path.display()))?;
+    let (bytes, require_simulator) = match cli.path.as_path() {
+        #[cfg(unix)]
+        path if path.extension().is_some_and(|ext| ext == "app") && path.is_dir() => {
+            (bundle::read(path)?, true)
+        }
+        path => (
+            fs::read(path).map_err(|error| format!("cannot read `{}`: {error}", path.display()))?,
+            false,
+        ),
+    };
+    let load_error = |error| format!("cannot load `{}`: {error}", cli.path.display());
+    let program = Program::load(&bytes).map_err(|error| load_error(error.to_string()))?;
+    if require_simulator {
+        program
+            .require_ios_simulator()
+            .map_err(|error| load_error(error.to_string()))?;
+    }
 
     let location = match program.section_name() {
         Some(section) => format!("{},{}", program.segment_name(), section),

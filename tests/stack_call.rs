@@ -2,7 +2,7 @@ mod common;
 
 use common::{executable, executable_in_second_segment, Image, ENTRY_OFFSET, RET};
 use simbox::{Error, Instruction, Program, RunOptions};
-use std::{fs, io, process::Command};
+use std::fs;
 
 const STACK_END: u64 = 0x7fff_0001_0000;
 
@@ -14,15 +14,8 @@ fn run(words: &[u32]) -> Result<u64, Error> {
 
 #[test]
 fn llvm_compiled_c_calls_helper_and_branches_on_stack_data() {
-    // As with the assembly fixture, the Rust suite also runs in packages without LLVM.
-    for tool in ["clang", "ld64.lld"] {
-        match Command::new(tool).arg("--version").output() {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                eprintln!("skipping compiled C fixture: {tool} is unavailable");
-                return;
-            }
-            result => assert!(result.unwrap().status.success(), "{tool} --version failed"),
-        }
+    if !common::llvm_available() {
+        return;
     }
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("stack-call-{}", std::process::id()));
@@ -30,28 +23,7 @@ fn llvm_compiled_c_calls_helper_and_branches_on_stack_data() {
     let binary = out.join("guest");
 
     for (input, expected, expected_stores) in [(5, 13, 2), (0, 1, 1)] {
-        let output = Command::new("clang")
-            .args([
-                "--target=arm64-apple-ios14.0-simulator",
-                "-O1",
-                "-fomit-frame-pointer",
-                "-ffreestanding",
-                "-fno-stack-protector",
-                "-nostdlib",
-                "-fuse-ld=lld",
-                "-Wl,-e,_guest_entry",
-                "-Wl,-platform_version,ios-simulator,14.0,14.0",
-            ])
-            .arg(format!("-DINPUT={input}"))
-            .args(["tests/fixtures/stack_call.c", "-o"])
-            .arg(&binary)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        common::link_stack_call(&binary, input, true);
         let bytes = fs::read(&binary).unwrap();
         let program = Program::load(&bytes).unwrap();
         let mut trace = Vec::new();

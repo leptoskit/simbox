@@ -9,7 +9,13 @@ const MH_MAGIC_64: u32 = 0xfeed_facf;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 const MH_EXECUTE: u32 = 2;
 const LC_SEGMENT_64: u32 = 0x19;
+const LC_VERSION_MIN_MACOSX: u32 = 0x24;
+const LC_VERSION_MIN_IPHONEOS: u32 = 0x25;
+const LC_VERSION_MIN_TVOS: u32 = 0x2f;
+const LC_VERSION_MIN_WATCHOS: u32 = 0x30;
+const LC_BUILD_VERSION: u32 = 0x32;
 const LC_MAIN: u32 = 0x8000_0028;
+const PLATFORM_IOS_SIMULATOR: u32 = 7;
 const ENTRY_COMMAND_SIZE: usize = 24;
 const SEGMENT_COMMAND_SIZE: usize = 72;
 const SECTION_SIZE: usize = 80;
@@ -33,6 +39,50 @@ struct Section {
     file_range: Range<usize>,
 }
 
+/// Why a Mach-O executable cannot be identified as an iOS Simulator build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimulatorTargetError {
+    /// The image has no platform load command.
+    MissingPlatform,
+    /// A platform load command has an invalid size.
+    MalformedPlatform,
+    /// A load command declares a different Mach-O platform.
+    UnsupportedPlatform(u32),
+}
+
+impl fmt::Display for SimulatorTargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingPlatform => {
+                f.write_str("iOS Simulator app bundles require an LC_BUILD_VERSION platform")
+            }
+            Self::MalformedPlatform => f.write_str("malformed Mach-O platform load command"),
+            Self::UnsupportedPlatform(platform) => {
+                let name = match platform {
+                    1 => "macOS",
+                    2 => "iOS device",
+                    3 => "tvOS device",
+                    4 => "watchOS device",
+                    5 => "bridgeOS",
+                    6 => "Mac Catalyst",
+                    8 => "tvOS Simulator",
+                    9 => "watchOS Simulator",
+                    10 => "DriverKit",
+                    11 => "visionOS device",
+                    12 => "visionOS Simulator",
+                    _ => "unknown",
+                };
+                write!(
+                    f,
+                    "unsupported Mach-O platform {name} ({platform}) for an iOS Simulator bundle"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for SimulatorTargetError {}
+
 /// A validated, thin, little-endian arm64 Mach-O executable.
 ///
 /// Loading resolves `LC_MAIN` to a file offset inside an executable segment
@@ -47,6 +97,7 @@ pub struct Program<'a> {
     text_end: usize,
     segment_name: String,
     section_name: Option<String>,
+    simulator_target: Result<(), SimulatorTargetError>,
 }
 
 impl<'a> Program<'a> {
@@ -129,6 +180,7 @@ impl<'a> Program<'a> {
 
         let mut segments = Vec::new();
         let mut entry = None;
+        let mut simulator_target = None;
         let mut offset = MACH_HEADER_SIZE;
 
         for index in 0..ncmds {
@@ -187,7 +239,11 @@ impl<'a> Program<'a> {
                     }
                     entry = Some(read_u64(bytes, offset + 8));
                 }
-                _ => {}
+                _ => {
+                    if let Some(target) = check_platform(cmd, &bytes[offset..end]) {
+                        simulator_target = Some(simulator_target.unwrap_or(Ok(())).and(target));
+                    }
+                }
             }
 
             offset = end;
@@ -281,7 +337,18 @@ impl<'a> Program<'a> {
             text_end,
             segment_name: segment.name.clone(),
             section_name,
+            simulator_target: simulator_target
+                .unwrap_or(Err(SimulatorTargetError::MissingPlatform)),
         })
+    }
+
+    /// Checks that the image declares an iOS Simulator build platform.
+    ///
+    /// # Errors
+    /// Returns an error when platform metadata is absent, malformed, or declares
+    /// an unsupported platform. Raw Mach-O execution does not require this check.
+    pub fn require_ios_simulator(&self) -> Result<(), SimulatorTargetError> {
+        self.simulator_target
     }
 
     /// Returns the entry point as a file offset.
@@ -325,6 +392,44 @@ impl<'a> Program<'a> {
     pub(crate) fn bytes(&self) -> &'a [u8] {
         self.bytes
     }
+}
+
+fn check_platform(cmd: u32, command: &[u8]) -> Option<Result<(), SimulatorTargetError>> {
+    use SimulatorTargetError::{MalformedPlatform, UnsupportedPlatform};
+
+    let platform = match cmd {
+        LC_BUILD_VERSION => {
+            // The 24-byte header is followed by one 8-byte record per tool.
+            if command.len() < 24
+                || command.len() as u64 != 24 + u64::from(read_u32(command, 20)) * 8
+            {
+                return Some(Err(MalformedPlatform));
+            }
+            read_u32(command, 8)
+        }
+        // These legacy commands predate the ARM64 iOS Simulator target.
+        LC_VERSION_MIN_MACOSX
+        | LC_VERSION_MIN_IPHONEOS
+        | LC_VERSION_MIN_TVOS
+        | LC_VERSION_MIN_WATCHOS => {
+            if command.len() != 16 {
+                return Some(Err(MalformedPlatform));
+            }
+            match cmd {
+                LC_VERSION_MIN_MACOSX => 1,
+                LC_VERSION_MIN_IPHONEOS => 2,
+                LC_VERSION_MIN_TVOS => 3,
+                _ => 4,
+            }
+        }
+        _ => return None,
+    };
+
+    Some(if platform == PLATFORM_IOS_SIMULATOR {
+        Ok(())
+    } else {
+        Err(UnsupportedPlatform(platform))
+    })
 }
 
 impl fmt::Debug for Program<'_> {

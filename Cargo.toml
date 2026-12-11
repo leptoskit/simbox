@@ -17,4 +17,7 @@ path = "src/lib.rs"
 name = "simbox"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
+# plist 1.8 raises its MSRV above Rust 1.74.
+plist = { version = "~1.7.4", default-features = false }
+rustix = { version = "1.1", features = ["fs"] }
