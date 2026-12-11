@@ -1,0 +1,225 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    if: github.repository == 'leptoskit/simbox' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.verify.outputs.revision }}
+      notes: ${{ steps.verify.outputs.notes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tag, Cargo version, and release record
+        id: verify
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a stable tag in the form vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if ! git merge-base --is-ancestor "$revision" HEAD; then
+            echo "::error::$TAG is not reachable from the main commit that dispatched this release."
+            exit 1
+          fi
+
+          git checkout --detach "$revision"
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er --arg manifest "$PWD/Cargo.toml" \
+              '.packages[] | select(.name == "simbox" and .manifest_path == $manifest) | .version')
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::Cargo version $version does not match $TAG."
+            exit 1
+          fi
+
+          record=$(git diff --name-only --diff-filter=A HEAD^ HEAD -- '.monochange/releases/*/release.json')
+          if [[ ! -f "$record" ]]; then
+            echo "::error::$TAG must point to the merge of a release PR adding one Monochange release record."
+            exit 1
+          fi
+          notes=$(jq -er --arg tag "$TAG" --arg version "$version" '
+            select(.kind == "monochange.releaseRecord" and .versions.simbox == $version
+              and any(.release_targets[]; .id == "simbox" and .version == $version
+                and .tag_name == $tag and .tag and .release))
+            | .changelogs[] | select(.owner_id == "simbox" and .path == "CHANGELOG.md")
+            | .rendered | strings | select(length > 0) | @base64
+          ' "$record")
+          printf 'revision=%s\nnotes=%s\n' "$revision" "$notes" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    env:
+      TAG: ${{ inputs.tag }}
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      RUST_VERSION: "1.96.0"
+      RUSTFLAGS: "-C linker=rust-lld -C link-self-contained=yes"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+          persist-credentials: false
+
+      - name: Install Rust and the Mach-O fixture toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-18 lld-18
+
+      - name: Build, archive, and exercise the extracted executable
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          cargo "+$RUST_VERSION" build --locked --release --target "$TARGET" --bin simbox
+          release_dir="simbox-$TAG-$TARGET"
+          mkdir -p "stage/$release_dir" dist smoke
+          install -m 755 "target/$TARGET/release/simbox" "stage/$release_dir/simbox"
+          install -m 644 LICENSE-MIT LICENSE-UNLICENSE "stage/$release_dir"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C stage -cf - "$release_dir" |
+            gzip -n > "dist/$release_dir.tar.gz"
+
+          tar -xzf "dist/$release_dir.tar.gz" -C smoke
+          executable="smoke/$release_dir/simbox"
+          elf=$(readelf -lWd "$executable")
+          if [[ "$elf" == *INTERP* || "$elf" == *NEEDED* ]]; then
+            echo "::error::The extracted executable requires a dynamic loader or shared library."
+            exit 1
+          fi
+          clang-18 --target=arm64-apple-macos11 --ld-path=/usr/lib/llvm-18/bin/ld64.lld \
+            -nostdlib -Wl,-e,_main -Wl,-platform_version,macos,11.0,11.0 \
+            tests/fixtures/movz_add_ret.s -o smoke/arithmetic
+          help=$("$executable" --help)
+          test "${help%%$'\n'*}" = "simbox ${TAG#v}"
+          result=$("$executable" smoke/arithmetic)
+          printf '%s\n' "$result"
+          test "${result##*$'\n'}" = '3 steps; x0 = 42 (0x2a)'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: simbox-${{ matrix.target }}
+          path: dist/simbox-${{ inputs.tag }}-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [source, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: simbox-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify both assets and publish the draft
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          REVISION: ${{ needs.source.outputs.revision }}
+          NOTES: ${{ needs.source.outputs.notes }}
+        run: |
+          verify_tag() {
+            local ref
+            ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object')
+            if [[ $(jq -r '.type' <<< "$ref") == tag ]]; then
+              ref=$(gh api "repos/$GH_REPO/git/tags/$(jq -r '.sha' <<< "$ref")" --jq '.object')
+            fi
+            if ! jq -e --arg sha "$REVISION" '.type == "commit" and .sha == $sha' <<< "$ref" >/dev/null; then
+              echo "::error::$TAG no longer points at the verified build revision."
+              return 1
+            fi
+          }
+
+          find_release() {
+            gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+              jq -c --arg tag "$TAG" '
+                [.[][] | select(.tag_name == $tag)]
+                | if length > 1 then error("Multiple releases for the tag") else .[0] end
+              '
+          }
+
+          verify_assets() {
+            local release_id=$1
+            gh api --paginate --slurp "repos/$GH_REPO/releases/$release_id/assets" |
+              jq -e --argjson expected "$expected" '
+                [.[][] | select(.state == "uploaded" or error("Incomplete asset upload"))
+                  | {name, digest}] | sort_by(.name)
+                | if . == $expected then true else error("Release asset names or digests differ from the build") end
+              ' >/dev/null
+          }
+
+          archives=("simbox-$TAG-aarch64-unknown-linux-musl.tar.gz" "simbox-$TAG-x86_64-unknown-linux-musl.tar.gz")
+          sha256sum "${archives[@]}" > SHA256SUMS
+          assets=("${archives[@]}" SHA256SUMS)
+          expected=$(sha256sum "${assets[@]}" | jq -cRn '
+            [inputs | capture("^(?<digest>[0-9a-f]{64})  (?<name>.+)$")
+              | .digest |= ("sha256:" + .)] | sort_by(.name)
+          ')
+          verify_tag
+          release=$(find_release)
+          if [[ "$release" == null ]]; then
+            printf '%s' "$NOTES" | base64 --decode > release-notes.md
+            printf '\n\n<!-- simbox-release-commit: %s -->\n' "$REVISION" >> release-notes.md
+            gh release create "$TAG" --draft --verify-tag --target "$REVISION" \
+              --title "$TAG" --notes-file release-notes.md
+            release=$(find_release)
+          fi
+
+          release_id=$(jq -er '.id' <<< "$release")
+          if [[ $(jq -r '.draft' <<< "$release") == false ]]; then
+            verify_assets "$release_id"
+            echo "$TAG is already published with matching assets."
+            exit 0
+          fi
+          if ! jq -e --arg marker "<!-- simbox-release-commit: $REVISION -->" \
+            '.draft and (.body | contains($marker))' <<< "$release" >/dev/null; then
+            echo "::error::The existing draft does not belong to this release revision."
+            exit 1
+          fi
+
+          gh release upload "$TAG" "${assets[@]}" --clobber
+          verify_assets "$release_id"
+          verify_tag
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false --jq '.html_url'

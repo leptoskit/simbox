@@ -1,0 +1,26 @@
+[package.simbox]
+# The empty relative path registers the root Cargo manifest for linting.
+path = ""
+type = "cargo"
+tag = true
+release = true
+version_format = "primary"
+changelog = "CHANGELOG.md"
+
+[lints.rules]
+# GitHub Releases are the distribution channel. Cargo repository metadata is optional.
+"cargo/manifest-repository" = "off"
+"cargo/required-package-fields" = { level = "error", fields = ["description", "license"] }
+
+[ecosystems.cargo.publish]
+enabled = false
+
+[source]
+provider = "github"
+owner = "leptoskit"
+repo = "simbox"
+
+[source.releases]
+enabled = true
+allowed_branches = ["main"]
+enforce_for_tags = true

@@ -1,8 +1,11 @@
 { lib, rustPlatform }:
 
+let
+  cargo = builtins.fromTOML (builtins.readFile ../Cargo.toml);
+in
 rustPlatform.buildRustPackage {
   pname = "simbox";
-  version = "0.1.0";
+  inherit (cargo.package) version;
 
   src = lib.cleanSourceWith {
     src = ../.;
