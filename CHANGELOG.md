@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 This changelog is managed by [monochange](https://github.com/monochange/monochange).
 
+## [0.1.3](https://github.com/leptoskit/simbox/releases/tag/v0.1.3) (2026-12-11)
+
+### Features
+
+#### Capture legacy iOS windows in landscape
+
+Select `--orientation landscape-left` or `--orientation landscape-right` to
+capture touchHLE's landscape window on iPhone or iPad. Taps use coordinates from
+the resulting 480×320 or 1024×768 window. Portrait remains the default.
+
+- **Run bounded Objective-C logic tests on Linux.** Use `simbox test Suite.xctest` to discover and execute supported ARM64 Simulator test methods from binary metadata. Each method runs in isolation and reports passes, guest assertion diagnostics, or an explicit unsupported outcome.
+#### Package the legacy capture runtime for x86-64 Linux
+
+Use `nix run .#simbox-capture -- capture …` to capture an extracted ARMv7 app
+with pinned touchHLE, redistributable fonts, and packaged display tools.
+
 ## [0.1.2](https://github.com/leptoskit/simbox/releases/tag/v0.1.2) (2026-12-11)
 
 ### Features
