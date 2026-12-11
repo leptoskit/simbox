@@ -1,7 +1,9 @@
 mod common;
 
 use common::executable;
+use common::executable_in_second_segment;
 use common::executable_without_section;
+use common::write_name;
 use common::write_u32;
 use common::write_u64;
 use common::ADD_W0_37;
@@ -13,9 +15,15 @@ use common::HEADER_SIZE;
 use common::MOVZ_W0_5;
 use common::NCMDS_OFFSET;
 use common::RET;
+use common::SECOND_CODE_OFFSET;
+use common::SECOND_ENTRY_DISPLACEMENT;
+use common::SECOND_SEGMENT_VMSIZE_OFFSET;
 use common::SECTION_FILEOFF_OFFSET;
+use common::SECTION_OFFSET;
+use common::SEGMENT_COMMAND_OFFSET;
 use common::SEGMENT_FILESIZE_OFFSET;
 use common::SEGMENT_INITPROT_OFFSET;
+use common::SEGMENT_VMADDR_OFFSET;
 use common::SIZEOFCMDS_OFFSET;
 use simbox::Error;
 use simbox::Instruction;
@@ -103,6 +111,67 @@ fn executes_segment_without_section_metadata() {
     let program = Program::load(&image.bytes).unwrap();
     assert_eq!(program.section_name(), None);
     assert_eq!(program.execute().unwrap().return_value, 42);
+}
+
+#[test]
+fn resolves_entry_in_second_executable_segment_across_virtual_gap() {
+    let image = executable_in_second_segment(&[MOVZ_W0_5, ADD_W0_37, RET]);
+    let program = Program::load(&image.bytes).unwrap();
+
+    assert_eq!(program.entry_offset(), SECOND_CODE_OFFSET);
+    assert_eq!(program.text_end(), SECOND_CODE_OFFSET + 12);
+    assert_eq!(program.segment_name(), "__MORE");
+
+    let execution = program.execute().unwrap();
+    assert_eq!(execution.return_value, 42);
+    assert_eq!(execution.steps, 3);
+    assert_eq!(execution.entry_offset, SECOND_CODE_OFFSET);
+}
+
+#[test]
+fn restricts_marked_symbol_stub_execution_to_its_section() {
+    let mut image = executable(&[MOVZ_W0_5, ADD_W0_37, RET]);
+    write_name(&mut image.bytes, SECTION_OFFSET, "__stubs");
+    write_u64(&mut image.bytes, SECTION_OFFSET + 40, 8);
+    write_u32(&mut image.bytes, SECTION_OFFSET + 64, 0x8000_0408);
+    let padding_offset = CODE_OFFSET + 8;
+
+    let program = Program::load(&image.bytes).unwrap();
+    assert_eq!(program.section_name(), Some("__stubs"));
+    assert_eq!(program.text_end(), padding_offset);
+    assert_eq!(
+        program.execute().unwrap_err(),
+        Error::FellOffText {
+            offset: padding_offset as u64,
+            text_end: padding_offset as u64,
+        }
+    );
+
+    image.set_entry(padding_offset as u64);
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::EntryOutsideInstructions {
+            entry: padding_offset as u64,
+        }
+    );
+}
+
+#[test]
+fn rejects_entries_in_marked_zero_fill_sections() {
+    for section_type in [0x1, 0xc, 0x12] {
+        let mut image = executable(&[RET]);
+        write_u32(
+            &mut image.bytes,
+            SECTION_OFFSET + 64,
+            0x8000_0400 | section_type,
+        );
+        assert_eq!(
+            Program::load(&image.bytes).unwrap_err(),
+            Error::EntryOutsideInstructions {
+                entry: ENTRY_OFFSET as u64,
+            }
+        );
+    }
 }
 
 #[test]
@@ -314,7 +383,41 @@ fn rejects_short_main_command() {
         Error::InvalidLoadCommand {
             index: 1,
             offset: offset as u64,
-            reason: "LC_MAIN is shorter than 24 bytes",
+            reason: "LC_MAIN cmdsize must be 24 bytes",
+        }
+    );
+}
+
+#[test]
+fn rejects_oversized_main_command() {
+    let mut image = executable(&[RET]);
+    let offset = image.main_command_offset;
+    write_u32(&mut image.bytes, offset + 4, 32);
+    write_u32(&mut image.bytes, SIZEOFCMDS_OFFSET, 184);
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::InvalidLoadCommand {
+            index: 1,
+            offset: offset as u64,
+            reason: "LC_MAIN cmdsize must be 24 bytes",
+        }
+    );
+}
+
+#[test]
+fn rejects_oversized_segment_command() {
+    let mut image = executable(&[RET]);
+    let main = image.main_command_offset;
+    image.bytes.copy_within(main..main + 24, main + 8);
+    image.bytes[main..main + 8].fill(0);
+    write_u32(&mut image.bytes, SEGMENT_COMMAND_OFFSET + 4, 160);
+    write_u32(&mut image.bytes, SIZEOFCMDS_OFFSET, 184);
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::InvalidLoadCommand {
+            index: 0,
+            offset: SEGMENT_COMMAND_OFFSET as u64,
+            reason: "cmdsize must match the LC_SEGMENT_64 header and section table",
         }
     );
 }
@@ -360,6 +463,20 @@ fn rejects_segment_past_end_of_file() {
 }
 
 #[test]
+fn rejects_segment_with_overflowing_virtual_range() {
+    let mut image = executable(&[RET]);
+    write_u64(&mut image.bytes, SEGMENT_VMADDR_OFFSET, u64::MAX - 3);
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::InvalidLoadCommand {
+            index: 0,
+            offset: SEGMENT_COMMAND_OFFSET as u64,
+            reason: "segment virtual range overflows",
+        }
+    );
+}
+
+#[test]
 fn rejects_section_outside_segment() {
     let mut image = executable(&[MOVZ_W0_5, ADD_W0_37, RET]);
     write_u32(&mut image.bytes, SECTION_FILEOFF_OFFSET, 0x1000);
@@ -374,6 +491,20 @@ fn rejects_section_outside_segment() {
 }
 
 #[test]
+fn rejects_instruction_section_with_inconsistent_virtual_address() {
+    let mut image = executable(&[RET]);
+    write_u64(&mut image.bytes, SECTION_OFFSET + 32, 0);
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::InvalidSection {
+            segment: "__TEXT".to_string(),
+            section: "__text".to_string(),
+            reason: "virtual range does not match its segment mapping",
+        }
+    );
+}
+
+#[test]
 fn rejects_entry_past_end_of_file() {
     let mut image = executable(&[MOVZ_W0_5, ADD_W0_37, RET]);
     let file_len = image.bytes.len() as u64;
@@ -383,6 +514,48 @@ fn rejects_entry_past_end_of_file() {
         Error::EntryOutOfBounds {
             entry: file_len,
             file_len,
+        }
+    );
+}
+
+#[test]
+fn rejects_entry_with_overflowing_virtual_address() {
+    let mut image = executable(&[RET]);
+    let entry = u64::MAX - 3;
+    image.set_entry(entry);
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::EntryNotExecutable { entry }
+    );
+}
+
+#[test]
+fn rejects_entry_in_virtual_only_segment_tail() {
+    let mut image = executable_in_second_segment(&[RET]);
+    let entry = SECOND_ENTRY_DISPLACEMENT + 4;
+    let file_offset = SECOND_CODE_OFFSET + 4;
+    image.bytes.resize(file_offset + 4, 0);
+    write_u32(&mut image.bytes, file_offset, RET);
+    image.set_entry(entry);
+
+    assert_eq!(
+        Program::load(&image.bytes).unwrap_err(),
+        Error::EntryNotExecutable { entry }
+    );
+}
+
+#[test]
+fn stops_execution_at_the_end_of_the_virtual_range() {
+    let mut image = executable_in_second_segment(&[MOVZ_W0_5, RET]);
+    write_u64(&mut image.bytes, SECOND_SEGMENT_VMSIZE_OFFSET, 0x44);
+    let program = Program::load(&image.bytes).unwrap();
+    let text_end = (SECOND_CODE_OFFSET + 4) as u64;
+
+    assert_eq!(
+        program.execute().unwrap_err(),
+        Error::FellOffText {
+            offset: text_end,
+            text_end,
         }
     );
 }

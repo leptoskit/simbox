@@ -20,10 +20,11 @@ and the evidence required for later capabilities.
 
 - Thin, 64-bit, little-endian Mach-O with `MH_EXECUTE` and `CPU_TYPE_ARM64`.
 - `LC_SEGMENT_64` and exactly one `LC_MAIN`.
-- The entry file offset must be four-byte aligned and inside an executable
-  segment. Execution is bounded to the containing instruction section (normally
-  `__TEXT,__text`) when instruction-section metadata exists, otherwise to the
-  executable segment.
+- The loader adds the `LC_MAIN` displacement to the loaded header address
+  and maps the aligned guest address to bytes in an executable segment.
+  In a segment with sections, execution stays inside a marked instruction
+  section such as `__TEXT,__text`. For a segment without sections, execution
+  stops at the end of its file-backed mapping.
 - `MOVZ` for W and X registers, with `LSL #0/#16/#32/#48` as allowed by width.
 - `ADD` immediate for W and X registers, with `LSL #0` or `LSL #12`.
   Register operands are `W0`-`W30`/`X0`-`X30`; stack-pointer forms are rejected.

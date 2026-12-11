@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 
 use crate::Error;
 
@@ -8,23 +9,27 @@ const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 const MH_EXECUTE: u32 = 2;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_MAIN: u32 = 0x8000_0028;
+const ENTRY_COMMAND_SIZE: usize = 24;
 const SEGMENT_COMMAND_SIZE: usize = 72;
 const SECTION_SIZE: usize = 80;
 const VM_PROT_EXECUTE: u32 = 0x4;
+const SECTION_TYPE: u32 = 0xff;
+const S_REGULAR: u32 = 0;
+const S_SYMBOL_STUBS: u32 = 0x8;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 
 struct Segment {
     name: String,
-    start: usize,
-    end: usize,
+    vm_range: Range<u64>,
+    mapped_file_range: Range<usize>,
     executable: bool,
+    instruction_sections: Option<Vec<Section>>,
 }
 
 struct Section {
     name: String,
-    start: usize,
-    end: usize,
+    file_range: Range<usize>,
 }
 
 /// A validated, thin, little-endian arm64 Mach-O executable.
@@ -120,7 +125,6 @@ impl<'a> Program<'a> {
         };
 
         let mut segments = Vec::new();
-        let mut sections = Vec::new();
         let mut entry = None;
         let mut offset = MACH_HEADER_SIZE;
 
@@ -166,15 +170,13 @@ impl<'a> Program<'a> {
             };
 
             match cmd {
-                LC_SEGMENT_64 => {
-                    parse_segment(bytes, offset, cmdsize, index, &mut segments, &mut sections)?
-                }
+                LC_SEGMENT_64 => segments.push(parse_segment(bytes, offset, cmdsize, index)?),
                 LC_MAIN => {
-                    if cmdsize < 24 {
+                    if cmdsize != ENTRY_COMMAND_SIZE {
                         return Err(Error::InvalidLoadCommand {
                             index,
                             offset: offset as u64,
-                            reason: "LC_MAIN is shorter than 24 bytes",
+                            reason: "LC_MAIN cmdsize must be 24 bytes",
                         });
                     }
                     if entry.is_some() {
@@ -197,41 +199,64 @@ impl<'a> Program<'a> {
         }
 
         let entry = entry.ok_or(Error::MissingLoadCommand("LC_MAIN"))?;
-        let file_len = bytes.len() as u64;
-        if entry >= file_len {
-            return Err(Error::EntryOutOfBounds { entry, file_len });
-        }
-        if entry % 4 != 0 {
-            return Err(Error::UnalignedEntry { entry });
-        }
+        // LC_MAIN is relative to the loaded header at file offset zero.
+        let header_segment = segments
+            .iter()
+            .find(|segment| {
+                segment.name != "__PAGEZERO"
+                    && segment.mapped_file_range.start == 0
+                    && segment.mapped_file_range.end >= commands_end
+            })
+            .ok_or(Error::EntryNotExecutable { entry })?;
+        let entry_address = header_segment
+            .vm_range
+            .start
+            .checked_add(entry)
+            .ok_or(Error::EntryNotExecutable { entry })?;
 
-        let entry_offset = entry as usize;
         let segment = segments
             .iter()
             .find(|segment| {
-                segment.executable && segment.start <= entry_offset && entry_offset < segment.end
+                segment.executable
+                    && segment.name != "__PAGEZERO"
+                    && segment.vm_range.contains(&entry_address)
             })
             .ok_or(Error::EntryNotExecutable { entry })?;
+        let displacement = entry_address - segment.vm_range.start;
+        let entry_fileoff = (segment.mapped_file_range.start as u64)
+            .checked_add(displacement)
+            .ok_or(Error::EntryNotExecutable { entry })?;
+        let file_len = bytes.len() as u64;
+        if entry_fileoff >= file_len {
+            return Err(Error::EntryOutOfBounds {
+                entry: entry_fileoff,
+                file_len,
+            });
+        }
+        let entry_offset = entry_fileoff as usize;
+        if !segment.mapped_file_range.contains(&entry_offset) {
+            return Err(Error::EntryNotExecutable { entry });
+        }
+        if entry_address % 4 != 0 {
+            return Err(Error::UnalignedEntry { entry });
+        }
 
-        let instruction_sections: Vec<&Section> = sections
-            .iter()
-            .filter(|section| section.start >= segment.start && section.end <= segment.end)
-            .collect();
-
-        let containing = instruction_sections
-            .iter()
-            .copied()
-            .find(|section| section.start <= entry_offset && entry_offset < section.end);
-
-        let (text_end, section_name) = match containing {
-            Some(section) => (section.end, Some(section.name.clone())),
-            None if instruction_sections.is_empty() => (segment.end, None),
-            None => return Err(Error::EntryOutsideInstructions { entry }),
+        let (text_end, section_name) = match &segment.instruction_sections {
+            Some(sections) => {
+                let section = sections
+                    .iter()
+                    .find(|section| section.file_range.contains(&entry_offset))
+                    .ok_or(Error::EntryOutsideInstructions {
+                        entry: entry_fileoff,
+                    })?;
+                (section.file_range.end, Some(section.name.clone()))
+            }
+            None => (segment.mapped_file_range.end, None),
         };
 
         if text_end - entry_offset < 4 {
             return Err(Error::TruncatedInstruction {
-                offset: entry,
+                offset: entry_fileoff,
                 text_end: text_end as u64,
             });
         }
@@ -291,9 +316,7 @@ fn parse_segment(
     offset: usize,
     cmdsize: usize,
     index: u32,
-    segments: &mut Vec<Segment>,
-    sections: &mut Vec<Section>,
-) -> Result<(), Error> {
+) -> Result<Segment, Error> {
     if cmdsize < SEGMENT_COMMAND_SIZE {
         return Err(Error::InvalidLoadCommand {
             index,
@@ -303,6 +326,8 @@ fn parse_segment(
     }
 
     let name = read_name(bytes, offset + 8);
+    let vmaddr = read_u64(bytes, offset + 24);
+    let vmsize = read_u64(bytes, offset + 32);
     let fileoff = read_u64(bytes, offset + 40);
     let filesize = read_u64(bytes, offset + 48);
     let initprot = read_u32(bytes, offset + 60);
@@ -311,16 +336,21 @@ fn parse_segment(
     let section_table_size = (nsects as usize)
         .checked_mul(SECTION_SIZE)
         .and_then(|size| size.checked_add(SEGMENT_COMMAND_SIZE));
-    match section_table_size {
-        Some(size) if size <= cmdsize => {}
-        _ => {
-            return Err(Error::InvalidLoadCommand {
-                index,
-                offset: offset as u64,
-                reason: "section table does not fit in cmdsize",
-            });
-        }
+    if section_table_size != Some(cmdsize) {
+        return Err(Error::InvalidLoadCommand {
+            index,
+            offset: offset as u64,
+            reason: "cmdsize must match the LC_SEGMENT_64 header and section table",
+        });
     }
+
+    let vm_end = vmaddr
+        .checked_add(vmsize)
+        .ok_or(Error::InvalidLoadCommand {
+            index,
+            offset: offset as u64,
+            reason: "segment virtual range overflows",
+        })?;
 
     let file_len = bytes.len() as u64;
     let segment_end = fileoff
@@ -340,20 +370,20 @@ fn parse_segment(
         });
     }
 
-    let start = fileoff as usize;
-    let end = segment_end as usize;
-    let executable = initprot & VM_PROT_EXECUTE != 0;
+    let mapped_file_end = fileoff + filesize.min(vmsize);
+    let mut instruction_sections = Vec::new();
 
     for section_index in 0..nsects as usize {
         let section_offset = offset + SEGMENT_COMMAND_SIZE + section_index * SECTION_SIZE;
-        let sectname = read_name(bytes, section_offset);
         let flags = read_u32(bytes, section_offset + 64);
-        let is_regular = flags & 0xff == 0;
+        let section_type = flags & SECTION_TYPE;
         let has_instructions = flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
-        if !(is_regular && has_instructions) {
+        if !(matches!(section_type, S_REGULAR | S_SYMBOL_STUBS) && has_instructions) {
             continue;
         }
 
+        let sectname = read_name(bytes, section_offset);
+        let section_addr = read_u64(bytes, section_offset + 32);
         let section_size = read_u64(bytes, section_offset + 40);
         let section_fileoff = u64::from(read_u32(bytes, section_offset + 48));
 
@@ -388,22 +418,29 @@ fn parse_segment(
                 reason: "file range is outside its segment",
             });
         }
+        if section_addr.checked_sub(vmaddr) != Some(section_fileoff - fileoff)
+            || section_end > mapped_file_end
+        {
+            return Err(Error::InvalidSection {
+                segment: name,
+                section: sectname,
+                reason: "virtual range does not match its segment mapping",
+            });
+        }
 
-        sections.push(Section {
+        instruction_sections.push(Section {
             name: sectname,
-            start: section_fileoff as usize,
-            end: section_end as usize,
+            file_range: section_fileoff as usize..section_end as usize,
         });
     }
 
-    segments.push(Segment {
+    Ok(Segment {
         name,
-        start,
-        end,
-        executable,
-    });
-
-    Ok(())
+        vm_range: vmaddr..vm_end,
+        mapped_file_range: fileoff as usize..mapped_file_end as usize,
+        executable: initprot & VM_PROT_EXECUTE != 0,
+        instruction_sections: (nsects != 0).then_some(instruction_sections),
+    })
 }
 
 fn unsupported_container(magic: u32, description: &'static str) -> Error {

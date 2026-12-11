@@ -56,7 +56,7 @@ pub enum Error {
         /// Actual file length.
         file_len: u64,
     },
-    /// A section's file range is invalid.
+    /// A section's file or virtual range is invalid.
     InvalidSection {
         /// Segment name.
         segment: String,
@@ -69,26 +69,26 @@ pub enum Error {
     DuplicateLoadCommand(&'static str),
     /// A required load command was not present.
     MissingLoadCommand(&'static str),
-    /// The `LC_MAIN` entry offset is outside the file.
+    /// The entry point's computed file offset is outside the file.
     EntryOutOfBounds {
-        /// The entry offset declared by `LC_MAIN`.
+        /// The computed file offset.
         entry: u64,
         /// Actual file length.
         file_len: u64,
     },
-    /// The `LC_MAIN` entry offset is not four-byte aligned.
+    /// The entry point's virtual address is not four-byte aligned.
     UnalignedEntry {
-        /// The unaligned entry offset.
+        /// The virtual displacement declared by `LC_MAIN`.
         entry: u64,
     },
-    /// No executable segment contains the entry point.
+    /// The entry point does not resolve to a file-backed executable segment.
     EntryNotExecutable {
-        /// The entry offset declared by `LC_MAIN`.
+        /// The virtual displacement declared by `LC_MAIN`.
         entry: u64,
     },
     /// The entry point is in an executable segment but outside all instruction sections.
     EntryOutsideInstructions {
-        /// The entry offset declared by `LC_MAIN`.
+        /// The resolved file offset.
         entry: u64,
     },
     /// The entry point has fewer than four bytes of text.
@@ -190,26 +190,26 @@ impl fmt::Display for Error {
             Error::EntryOutOfBounds { entry, file_len } => {
                 write!(
                     f,
-                    "LC_MAIN entry offset 0x{entry:x} is outside the {file_len}-byte file"
+                    "LC_MAIN entry file offset 0x{entry:x} is outside the {file_len}-byte file"
                 )
             }
             Error::UnalignedEntry { entry } => {
                 write!(
                     f,
-                    "LC_MAIN entry offset 0x{entry:x} is not four-byte aligned"
+                    "LC_MAIN entry displacement 0x{entry:x} resolves to an unaligned address"
                 )
             }
             Error::EntryNotExecutable { entry } => {
                 write!(
                     f,
-                    "LC_MAIN entry offset 0x{entry:x} is not inside an executable segment"
+                    "LC_MAIN entry displacement 0x{entry:x} does not resolve to a file-backed executable segment"
                 )
             }
             Error::EntryOutsideInstructions { entry } => {
                 write!(
-					f,
-					"LC_MAIN entry offset 0x{entry:x} is in an executable segment but not in an instruction section"
-				)
+                    f,
+                    "LC_MAIN entry at file offset 0x{entry:x} is outside the instruction sections"
+                )
             }
             Error::TruncatedInstruction { offset, text_end } => {
                 write!(
