@@ -56,3 +56,65 @@ fn reports_load_failure_on_stderr() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unsupported Mach-O container: not a Mach-O image"));
 }
+
+#[test]
+fn capture_help_lists_its_own_arguments() {
+    let output = Command::new(env!("CARGO_BIN_EXE_simbox"))
+        .args(["capture", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("--tap <X,Y>"));
+    assert!(!stdout.contains("--max-steps"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn capture_rejects_invalid_arguments_before_launch() {
+    for (args, expected) in [
+        (vec!["--trace"], "unknown option `--trace`"),
+        (vec!["--tap", "1,-1"], "two nonnegative integers"),
+        (
+            vec!["--tap", "320,0"],
+            "outside the selected 320x480 window",
+        ),
+        (
+            vec!["--device", "ipad", "--tap", "0,1024"],
+            "outside the selected 768x1024 window",
+        ),
+        (vec!["--timeout", "121"], "between 1 and 120 seconds"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_simbox"))
+            .arg("capture")
+            .args(args)
+            .args(["-o", "out.png", "Test.app"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn capture_rejects_an_existing_output_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("Test.app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("Info.plist"), b"").unwrap();
+    let png = dir.path().join("out.png");
+    fs::write(&png, b"existing output").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_simbox"))
+        .args(["capture", "--touchhle", "/missing/touchHLE", "-o"])
+        .arg(&png)
+        .arg(app)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("output already exists"));
+    assert_eq!(fs::read(png).unwrap(), b"existing output");
+}

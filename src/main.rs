@@ -11,6 +11,7 @@ use simbox::Step;
 
 #[cfg(unix)]
 mod bundle;
+mod capture;
 
 fn help_text() -> String {
     format!(
@@ -19,11 +20,14 @@ fn help_text() -> String {
          or a flat iOS Simulator .app bundle on Unix.\n\
          \n\
          Usage: simbox [OPTIONS] <FILE>\n\
+         \x20      simbox capture [OPTIONS] --output <PNG> <APP>\n\
          \n\
          Options:\n\
          \x20 -t, --trace          print each executed instruction\n\
          \x20     --max-steps <N>  instruction budget (default {})\n\
-         \x20 -h, --help           print this help\n",
+         \x20 -h, --help           print this help\n\
+         \n\
+         Run simbox capture --help for legacy iOS window capture on Linux.\n",
         env!("CARGO_PKG_VERSION"),
         RunOptions::DEFAULT_MAX_STEPS,
     )
@@ -36,7 +40,13 @@ struct Cli {
 }
 
 fn main() {
-    match parse_args() {
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "capture") {
+        args.next();
+        process::exit(capture::main(args));
+    }
+
+    match parse_args(args) {
         Ok(Some(cli)) => {
             if let Err(message) = run(cli) {
                 eprintln!("simbox: {message}");
@@ -51,8 +61,7 @@ fn main() {
     }
 }
 
-fn parse_args() -> Result<Option<Cli>, String> {
-    let mut args = env::args_os().skip(1);
+fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Cli>, String> {
     let mut trace = false;
     let mut max_steps = RunOptions::DEFAULT_MAX_STEPS;
     let mut path = None;
