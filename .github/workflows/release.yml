@@ -148,13 +148,13 @@ jobs:
           check_xctest() {
             local variant=$1 expected_status=$2 status=0 output expected
             shift 2
-            output=$(PATH='' "$executable" test "smoke/$variant/Probe.xctest" 2>&1) || status=$?
-            printf '%s (exit %s)\n%s\n' "$variant" "$status" "$output"
+            output=$(PATH='' "$executable" test "$@" "smoke/$variant/Probe.xctest" </dev/null 2>&1) || status=$?
+            printf '%s (exit %s)\n%s\n' "$variant${*:+ $*}" "$status" "$output"
             if [[ "$status" != "$expected_status" ]]; then
               echo "::error::$variant XCTest exit status was $status, expected $expected_status."
               return 1
             fi
-            for expected in "$@"; do
+            while IFS= read -r expected; do
               if ! grep -Fq -- "$expected" <<< "$output"; then
                 echo "::error::$variant XCTest output is missing '$expected'."
                 return 1
@@ -164,21 +164,64 @@ jobs:
 
           unset SDKROOT
           "$executable" build-test examples/ReadingTests.m -DREADING=8 --output smoke/from-source/Probe.xctest
-          check_xctest from-source 1 'FAIL ReadingTests.testReading' 'the sampled reading must be seven' \
-            'truth check ran after equality' 'XCTAssertFalse failed' 'PASS ReadingTests.testControl' \
-            'total=2 passed=1 failed=1 unsupported=0'
+          check_xctest from-source 1 <<'EXPECTED'
+          FAIL ReadingTests.testReading
+          the sampled reading must be seven
+          truth check ran after equality
+          XCTAssertFalse failed
+          PASS ReadingTests.testControl
+          total=2 passed=1 failed=1 unsupported=0
+          EXPECTED
 
           bash tests/fixtures/xctest/build.sh smoke/baseline
-          check_xctest baseline 0 'PASS GaugeTests.testReading steps=' 'PASS GaugeTests.testControl steps=' \
-            'total=2 passed=2 failed=0 unsupported=0'
+          check_xctest baseline 0 <<'EXPECTED'
+          PASS GaugeTests.testReading steps=
+          PASS GaugeTests.testControl steps=
+          total=2 passed=2 failed=0 unsupported=0
+          EXPECTED
 
           bash tests/fixtures/xctest/build.sh smoke/changed -DSAMPLE=8
-          check_xctest changed 1 'FAIL GaugeTests.testReading steps=' 'PASS GaugeTests.testControl steps=' \
-            'Cases.m:35: reading out of range (expected=true)' 'total=2 passed=1 failed=1 unsupported=0'
+          check_xctest changed 1 <<'EXPECTED'
+          FAIL GaugeTests.testReading steps=
+          PASS GaugeTests.testControl steps=
+          Cases.m:35: reading out of range (expected=true)
+          total=2 passed=1 failed=1 unsupported=0
+          EXPECTED
 
           bash tests/fixtures/xctest/build.sh smoke/spin -DSPIN
-          check_xctest spin 2 'UNSUPPORTED GaugeTests.testControl: instruction budget of 1024 exhausted' \
-            'PASS GaugeTests.testReading steps=' 'total=2 passed=1 failed=0 unsupported=1'
+          check_xctest spin 2 <<'EXPECTED'
+          UNSUPPORTED GaugeTests.testControl: instruction budget of 1024 exhausted
+          PASS GaugeTests.testReading steps=
+          total=2 passed=1 failed=0 unsupported=1
+          EXPECTED
+
+          bash tests/fixtures/xctest/build.sh smoke/altitude --modern
+          PATH='' "$executable" test --list smoke/altitude/Probe.xctest 2>&1 |
+            diff -u <(printf '%s\n' AltitudeTests.testSummit AltitudeTests.testHorizon) -
+
+          # A host SUMMIT must neither supply an implicit guest value nor override an explicit one.
+          export SUMMIT=999
+          check_xctest altitude 0 <<'EXPECTED'
+          PASS AltitudeTests.testSummit steps=
+          PASS AltitudeTests.testHorizon steps=
+          total=2 passed=2 failed=0 unsupported=0
+          EXPECTED
+          check_xctest altitude 0 --env SUMMIT=17 <<'EXPECTED'
+          PASS AltitudeTests.testSummit steps=
+          PASS AltitudeTests.testHorizon steps=
+          total=2 passed=2 failed=0 unsupported=0
+          EXPECTED
+          check_xctest altitude 1 --env SUMMIT=-11 <<'EXPECTED'
+          FAIL AltitudeTests.testSummit steps=
+          Altitude.m:31: ((altitude) equal to (target)) failed: (\"-11\") is not equal to (\"17\") - check elevation
+          PASS AltitudeTests.testHorizon steps=
+          total=2 passed=1 failed=1 unsupported=0
+          EXPECTED
+          check_xctest altitude 2 --env SUMMIT=-11 --max-steps 16 <<'EXPECTED'
+          UNSUPPORTED AltitudeTests.testSummit: instruction budget of 16 exhausted
+          PASS AltitudeTests.testHorizon steps=
+          total=2 passed=1 failed=0 unsupported=1
+          EXPECTED
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
