@@ -14,7 +14,7 @@ ships standalone musl binaries for x86-64 (`x86_64`) and ARM64 (`aarch64`).
 Run this in an empty directory, using the tag from the release you want.
 
 ```sh
-version=v0.1.4
+version=v0.1.5
 archive="simbox-$version-$(uname -m)-unknown-linux-musl.tar.gz"
 base="https://github.com/leptoskit/simbox/releases/download/$version"
 
@@ -75,11 +75,13 @@ and an [SDK-free fixture recipe](docs/legacy-capture.md#build-and-capture-the-sd
 
 ### ARM64 simulator UI on Linux
 
-From a source checkout, `simbox render --profile 393x852@3 --output frames Guest`
-captures a simulator-targeted ARM64 guest with an optional Unicorn/Cairo provider.
-Each `--tap X,Y` adds a frame after input at framebuffer pixel coordinates.
-The [ARM64 UI guide](docs/arm64-ui.md) includes the provider build and an SDK-free
-phone and tablet replay with the original SignalBoard guest.
+Starting with v0.1.5, the Linux release includes
+`simbox render --profile 393x852@3 --output frames Guest` for supported ARM64
+Simulator guests. Rendering requires a separately installed Unicorn/Cairo
+provider. Each `--tap X,Y` adds a frame after input at framebuffer pixel
+coordinates. The [ARM64 UI guide](docs/arm64-ui.md) shows how to build the
+provider from source and replay the SDK-free SignalBoard example on phone and
+tablet profiles.
 
 ## Experimental XCTest support
 
@@ -98,7 +100,19 @@ simbox test --list build/Seven.xctest
 simbox test build/Seven.xctest
 ```
 
-With the optional Linux UI provider, `simbox test --app SignalBoard --profile 393x852@3 CompiledUI.xctest` runs a compiled button query, tap and label assertion against a live guest window. [Build the fixtures and run the tests](docs/xctest.md)
+Starting with v0.1.5, the native Rust runner on Linux executes the verified
+Xcode 27.2 ARM64 Simulator reference suite for synchronous Objective-C integer
+equality. Supply a supported `.xctest` bundle and pass guest environment values
+with `--env KEY=VALUE`. On an equality failure the runner reports both integer
+operands and the source location. The source tree includes the independently
+authored Altitude fixture, verified at `-O1` and `-Os`.
+
+[Build and run the example and see the supported assertions](docs/xctest.md)
+
+In a build from this source checkout, the optional Linux UI provider also supports
+`simbox test --app SignalBoard --profile 393x852@3 CompiledUI.xctest`. The compiled
+test finds a button by its label, taps it, and checks its updated label in the
+same guest window. [Build and run the UI test](docs/xctest.md#test-a-live-app-window-on-linux)
 
 ## Supported freestanding subset
 
