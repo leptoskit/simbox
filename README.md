@@ -1,13 +1,13 @@
 # simbox
 
 Simbox runs a subset of freestanding ARM64 Mach-O programs on Linux. Its
-interpreter can execute a compiled C function that calls a helper and passes
-a stack variable by pointer. The test suite builds that program with Clang
-for the iOS simulator target, using LLVM on Linux.
+interpreter can execute compiled C functions that call helpers, pass stack
+variables by pointer, and read file-backed global data. The test suite builds
+these programs with Clang for the iOS simulator target, using LLVM on Linux.
 
-Guest bytes are only read as little-endian instruction words. Nothing is mapped
-executable and no guest instruction runs on the host. No Apple software, VM, or
-code signing is involved.
+The interpreter reads guest instructions and data as little-endian values from
+the file and its private guest stack. No guest instruction runs on the host.
+No Apple software, VM, or code signing is involved.
 
 Execution is limited to the freestanding guest code and AArch64 instructions
 described below.
@@ -27,10 +27,13 @@ and the evidence required for later capabilities.
 - `MOVZ` for W and X registers, with `LSL #0/#16/#32/#48` as allowed by width.
 - Immediate `ADD` for W and X registers and immediate `SUB` for X registers,
   including stack-pointer forms.
+- `ADRP` computes a guest virtual address from the current instruction's 4 KiB
+  page and a signed page displacement.
 - PC-relative `BL`, 32-bit `CBZ`, and canonical `RET X30`. Calls and branches
   stay within the selected code region.
-- A private 64 KiB stack, 32-bit `LDR`/`STR` with an unsigned scaled offset,
-  and 64-bit `LDP`/`STP` with a signed offset and no writeback.
+- A private 64 KiB stack. The 32-bit `LDR`/`STR` forms use unsigned scaled
+  offsets. `LDR` can also read file-backed bytes in readable segments.
+  Stores and 64-bit `LDP`/`STP` with signed offsets and no writeback use the stack.
 - 32-bit register writes zero-extend, and 32-bit addition wraps.
 - A default budget of 1024 instructions.
 
@@ -123,7 +126,7 @@ nix run . -- --trace target/fixtures/movz_add_ret
 
 The flake exposes `packages.<system>.default`/`simbox` and checks for the
 package, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` on
-Linux. The LLVM fixture test skips inside the Nix sandbox when `clang` and
+Linux. The LLVM fixture tests skip inside the Nix sandbox when `clang` and
 `ld64.lld` are unavailable; the hand-built Mach-O tests still run.
 
 In an uncommitted checkout, use `path:$PWD` (for example
@@ -140,14 +143,17 @@ mbx test --all-targets
 
 Portable equivalents are `cargo clippy --all-targets -- -D warnings` and
 `cargo test --all-targets`. The tests build synthetic Mach-O images for parser
-and error coverage, and, when `clang` and `ld64.lld` are present, cross-link the
-textual fixture and execute the real LLVM-produced executable. CI requires both
+and error coverage. When `clang` and `ld64.lld` are present, they cross-link the
+source fixtures and execute the LLVM-produced binaries. CI requires both
 tools to run successfully before invoking the test suite.
 
 ## Limits
 
-- Guest data access is limited to the stack. Heap allocation, dynamic loading,
-  system calls, UIKit and XCTest remain future work.
+- Image reads must fit in one segment's file-backed virtual range and have
+  read permission in its initial protections. Unbacked bytes and guest
+  writes to image segments are unsupported.
+- Heap allocation, dynamic loading, system calls, UIKit and XCTest remain
+  future work.
 - No host memory mapping or host execution of guest bytes.
 - Only the instruction subset above; other valid arm64 instructions are
   rejected, including PAC and pointer-authentication forms.

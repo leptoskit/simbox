@@ -69,6 +69,8 @@ pub enum Error {
     DuplicateLoadCommand(&'static str),
     /// A required load command was not present.
     MissingLoadCommand(&'static str),
+    /// More than one segment maps the loaded Mach-O header.
+    AmbiguousHeaderMapping,
     /// The entry point's computed file offset is outside the file.
     EntryOutOfBounds {
         /// The computed file offset.
@@ -107,9 +109,17 @@ pub enum Error {
     },
     /// A Mach-O segment overlaps the reserved guest stack.
     StackOverlap,
+    /// Two Mach-O segments overlap in guest virtual memory.
+    SegmentOverlap { first: String, second: String },
     /// A control transfer targets an unaligned or unmapped instruction.
     InvalidBranch { offset: u64, address: u64 },
-    /// The entire memory transfer must fit inside the guest stack.
+    /// Computing a guest address would underflow or overflow 64 bits.
+    AddressOverflow {
+        offset: u64,
+        base: u64,
+        displacement: i64,
+    },
+    /// The transfer does not fit entirely in a permitted guest memory region.
     InvalidMemoryAccess {
         offset: u64,
         address: u64,
@@ -199,6 +209,7 @@ impl fmt::Display for Error {
             } => write!(f, "section `{segment},{section}`: {reason}"),
             Error::DuplicateLoadCommand(name) => write!(f, "duplicate {name} load command"),
             Error::MissingLoadCommand(name) => write!(f, "missing {name} load command"),
+            Error::AmbiguousHeaderMapping => f.write_str("multiple Mach-O segments map the loaded header"),
             Error::EntryOutOfBounds { entry, file_len } => {
                 write!(
                     f,
@@ -236,8 +247,10 @@ impl fmt::Display for Error {
                 )
             }
             Error::StackOverlap => f.write_str("Mach-O segment overlaps the reserved guest stack"),
+            Error::SegmentOverlap { first, second } => write!(f, "Mach-O segments `{first}` and `{second}` overlap in guest virtual memory"),
             Error::InvalidBranch { offset, address } => write!(f, "invalid guest branch target 0x{address:x} at file offset 0x{offset:x}"),
-            Error::InvalidMemoryAccess { offset, address, size } => write!(f, "{size}-byte access at guest address 0x{address:x} outside stack at file offset 0x{offset:x}"),
+            Error::AddressOverflow { offset, base, displacement } => write!(f, "guest address 0x{base:x} with displacement {displacement:+} overflows at file offset 0x{offset:x}"),
+            Error::InvalidMemoryAccess { offset, address, size } => write!(f, "invalid {size}-byte memory access at guest address 0x{address:x} at file offset 0x{offset:x}"),
             Error::UnalignedStackPointer { offset, sp } => write!(f, "unaligned guest SP 0x{sp:x} at file offset 0x{offset:x}"),
             Error::StepLimitExceeded { limit, offset } => {
                 write!(

@@ -55,7 +55,7 @@ impl Program<'_> {
     /// # Errors
     ///
     /// Returns an [`Error`] for unsupported instructions, truncated text,
-    /// invalid control flow or stack access, and exhausted instruction budgets.
+    /// invalid control flow or memory access, and exhausted instruction budgets.
     pub fn execute(&self) -> Result<Execution, Error> {
         self.execute_with(RunOptions::default(), |_| {})
     }
@@ -67,7 +67,7 @@ impl Program<'_> {
     /// # Errors
     ///
     /// Returns an [`Error`] for unsupported instructions, truncated text,
-    /// invalid control flow or stack access, and exhausted instruction budgets.
+    /// invalid control flow or memory access, and exhausted instruction budgets.
     pub fn execute_with<F>(&self, options: RunOptions, mut observe: F) -> Result<Execution, Error>
     where
         F: FnMut(Step),
@@ -161,6 +161,11 @@ impl Program<'_> {
                     registers[usize::from(rd)] =
                         registers[usize::from(rn)].wrapping_sub(u64::from(imm12) << shift);
                 }
+                Instruction::AddressPage { rd, pages } => {
+                    let page = guest_pc & !0xfff;
+                    let address = offset_address(page, i64::from(pages) << 12, pc)?;
+                    write_data(&mut registers, rd, address);
+                }
                 Instruction::BranchLink { displacement } => {
                     next = branch(guest_pc.wrapping_add_signed(i64::from(displacement)))?;
                     registers[30] = guest_pc + 4;
@@ -176,11 +181,21 @@ impl Program<'_> {
                     rn,
                     offset,
                 } => {
-                    let word =
-                        stack_access::<4>(&mut stack, &registers, rn, i64::from(offset), pc)?;
+                    let address = transfer_address(&registers, rn, i64::from(offset), pc)?;
+                    let invalid = Error::InvalidMemoryAccess {
+                        offset: pc as u64,
+                        address,
+                        size: 4,
+                    };
+                    let stack_word = stack_access::<4>(&mut stack, address);
                     if load {
+                        let word = stack_word
+                            .as_deref()
+                            .or_else(|| self.read_file_word(address))
+                            .ok_or(invalid)?;
                         write_data(&mut registers, rt, u64::from(u32::from_le_bytes(*word)));
                     } else {
+                        let word = stack_word.ok_or(invalid)?;
                         *word = (read_data(&registers, rt) as u32).to_le_bytes();
                     }
                 }
@@ -191,8 +206,14 @@ impl Program<'_> {
                     rn,
                     offset,
                 } => {
-                    let pair =
-                        stack_access::<16>(&mut stack, &registers, rn, i64::from(offset), pc)?;
+                    let address = transfer_address(&registers, rn, i64::from(offset), pc)?;
+                    let pair = stack_access::<16>(&mut stack, address).ok_or(
+                        Error::InvalidMemoryAccess {
+                            offset: pc as u64,
+                            address,
+                            size: 16,
+                        },
+                    )?;
                     if load {
                         let bits = u128::from_le_bytes(*pair);
                         write_data(&mut registers, rt, bits as u64);
@@ -240,13 +261,12 @@ fn write_data(registers: &mut [u64; 32], index: u8, value: u64) {
     }
 }
 
-fn stack_access<'a, const N: usize>(
-    stack: &'a mut [u8],
+fn transfer_address(
     registers: &[u64; 32],
     rn: u8,
     displacement: i64,
     pc: usize,
-) -> Result<&'a mut [u8; N], Error> {
+) -> Result<u64, Error> {
     let base = registers[usize::from(rn)];
     if rn == 31 && base % 16 != 0 {
         return Err(Error::UnalignedStackPointer {
@@ -254,19 +274,20 @@ fn stack_access<'a, const N: usize>(
             sp: base,
         });
     }
-    let address = base.wrapping_add_signed(displacement);
-    let invalid = Error::InvalidMemoryAccess {
-        offset: pc as u64,
-        address,
-        size: N,
-    };
+    offset_address(base, displacement, pc)
+}
+
+fn offset_address(base: u64, displacement: i64, pc: usize) -> Result<u64, Error> {
+    base.checked_add_signed(displacement)
+        .ok_or(Error::AddressOverflow {
+            offset: pc as u64,
+            base,
+            displacement,
+        })
+}
+
+fn stack_access<const N: usize>(stack: &mut [u8], address: u64) -> Option<&mut [u8; N]> {
     // Check the full transfer, including both words of a pair, before host indexing.
-    let start = address
-        .checked_sub(STACK_BASE)
-        .and_then(|delta| usize::try_from(delta).ok());
-    start
-        .and_then(|start| stack.get_mut(start..))
-        .and_then(|tail| tail.get_mut(..N))
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or(invalid)
+    let start = usize::try_from(address.checked_sub(STACK_BASE)?).ok()?;
+    stack.get_mut(start..)?.get_mut(..N)?.try_into().ok()
 }

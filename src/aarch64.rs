@@ -53,6 +53,8 @@ pub enum Instruction {
         imm12: u16,
         shift: u8,
     },
+    /// ADRP with a signed displacement in 4 KiB pages from the instruction's page.
+    AddressPage { rd: u8, pages: i32 },
     /// BL with a signed PC-relative byte displacement.
     BranchLink { displacement: i32 },
     /// CBZ on a W register with a signed PC-relative byte displacement.
@@ -117,6 +119,14 @@ impl Instruction {
                 rn,
                 imm12,
                 shift,
+            });
+        }
+        if word & 0x9f00_0000 == 0x9000_0000 {
+            let immhi = (word >> 5) & 0x7ffff;
+            let immlo = (word >> 29) & 3;
+            return Some(Self::AddressPage {
+                rd,
+                pages: signed_field((immhi << 2) | immlo, 21),
             });
         }
         if word >> 26 == 0b100101 {
@@ -202,6 +212,11 @@ impl fmt::Display for Instruction {
             } => {
                 f.write_str("sub ")?;
                 write_immediate_operands(f, Width::X64, rd, rn, imm12, shift)
+            }
+            Instruction::AddressPage { rd, pages } => {
+                f.write_str("adrp ")?;
+                write_reg(f, Width::X64, rd)?;
+                write!(f, ", #{}", i64::from(pages) << 12)
             }
             Instruction::BranchLink { displacement } => write!(f, "bl .{displacement:+}"),
             Instruction::CompareBranchZero { rt, displacement } => {
@@ -369,6 +384,17 @@ mod tests {
     }
 
     #[test]
+    fn decodes_and_formats_adrp_signed_page_displacement() {
+        assert_eq!(
+            Instruction::decode(0xd000_0008),
+            Some(Instruction::AddressPage { rd: 8, pages: 2 })
+        );
+        let negative = Instruction::decode(0xf0ff_ffc8).unwrap();
+        assert_eq!(negative, Instruction::AddressPage { rd: 8, pages: -5 });
+        assert_eq!(negative.to_string(), "adrp x8, #-20480");
+    }
+
+    #[test]
     fn rejects_unallocated_movz_w_shift() {
         assert_eq!(Instruction::decode(0x52c0_0000), None);
         assert_eq!(Instruction::decode(0x52e0_0000), None);
@@ -397,6 +423,8 @@ mod tests {
     #[test]
     fn rejects_nearby_unsupported_branch_and_memory_forms() {
         for word in [
+            0x1000_0000, // ADR
+            0x1800_0000, // LDR literal
             0x1400_0000, // B
             0x3500_0000, // CBNZ W0
             0xb400_0000, // CBZ X0
