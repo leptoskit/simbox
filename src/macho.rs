@@ -1,6 +1,7 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::interpreter::{STACK_BASE, STACK_END};
 use crate::Error;
 
 const MACH_HEADER_SIZE: usize = 32;
@@ -41,6 +42,8 @@ struct Section {
 pub struct Program<'a> {
     bytes: &'a [u8],
     entry_offset: usize,
+    text_start: usize,
+    text_address: u64,
     text_end: usize,
     segment_name: String,
     section_name: Option<String>,
@@ -241,7 +244,7 @@ impl<'a> Program<'a> {
             return Err(Error::UnalignedEntry { entry });
         }
 
-        let (text_end, section_name) = match &segment.instruction_sections {
+        let (text, section_name) = match &segment.instruction_sections {
             Some(sections) => {
                 let section = sections
                     .iter()
@@ -249,11 +252,12 @@ impl<'a> Program<'a> {
                     .ok_or(Error::EntryOutsideInstructions {
                         entry: entry_fileoff,
                     })?;
-                (section.file_range.end, Some(section.name.clone()))
+                (section.file_range.clone(), Some(section.name.clone()))
             }
-            None => (segment.mapped_file_range.end, None),
+            None => (segment.mapped_file_range.clone(), None),
         };
 
+        let text_end = text.end;
         if text_end - entry_offset < 4 {
             return Err(Error::TruncatedInstruction {
                 offset: entry_fileoff,
@@ -261,9 +265,19 @@ impl<'a> Program<'a> {
             });
         }
 
+        if segments.iter().any(|seg| {
+            !seg.vm_range.is_empty()
+                && seg.vm_range.start < STACK_END
+                && seg.vm_range.end > STACK_BASE
+        }) {
+            return Err(Error::StackOverlap);
+        }
+
         Ok(Program {
             bytes,
             entry_offset,
+            text_start: text.start,
+            text_address: entry_address - (entry_offset - text.start) as u64,
             text_end,
             segment_name: segment.name.clone(),
             section_name,
@@ -293,6 +307,19 @@ impl<'a> Program<'a> {
     /// Returns the number of four-byte instruction slots from the entry to the end of text.
     pub fn instruction_slots(&self) -> usize {
         (self.text_end - self.entry_offset) / 4
+    }
+
+    pub(crate) fn guest_pc(&self, offset: usize) -> u64 {
+        self.text_address + (offset - self.text_start) as u64
+    }
+
+    pub(crate) fn branch_offset(&self, address: u64) -> Option<usize> {
+        if address % 4 != 0 {
+            return None;
+        }
+        let delta = usize::try_from(address.checked_sub(self.text_address)?).ok()?;
+        let offset = self.text_start.checked_add(delta)?;
+        (offset.checked_add(4)? <= self.text_end).then_some(offset)
     }
 
     pub(crate) fn bytes(&self) -> &'a [u8] {

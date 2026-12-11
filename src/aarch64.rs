@@ -37,14 +37,40 @@ pub enum Instruction {
     AddImmediate {
         /// Register width.
         width: Width,
-        /// Destination register number, 0 through 30.
+        /// Destination register number, with 31 denoting SP.
         rd: u8,
-        /// First source register number, 0 through 30.
+        /// First source register number, with 31 denoting SP.
         rn: u8,
         /// The 12-bit immediate.
         imm12: u16,
         /// Left shift amount in bits.
         shift: u8,
+    },
+    /// 64-bit SUB immediate. Register 31 denotes SP in both operands.
+    SubImmediate {
+        rd: u8,
+        rn: u8,
+        imm12: u16,
+        shift: u8,
+    },
+    /// BL with a signed PC-relative byte displacement.
+    BranchLink { displacement: i32 },
+    /// CBZ on a W register with a signed PC-relative byte displacement.
+    CompareBranchZero { rt: u8, displacement: i32 },
+    /// 32-bit LDR or STR with an unsigned scaled immediate (decoded to bytes).
+    WordTransfer {
+        load: bool,
+        rt: u8,
+        rn: u8,
+        offset: u16,
+    },
+    /// 64-bit LDP or STP, signed offset in bytes, without writeback.
+    PairTransfer {
+        load: bool,
+        rt: u8,
+        rt2: u8,
+        rn: u8,
+        offset: i16,
     },
     /// `RET` using the link register, `X30`.
     Ret,
@@ -52,13 +78,12 @@ pub enum Instruction {
 
 impl Instruction {
     /// Decodes one instruction word, returning `None` outside the supported subset.
-    ///
-    /// The decoder accepts only `MOVZ` (32-bit and 64-bit), `ADD` immediate
-    /// (32-bit and 64-bit, excluding forms that name the stack pointer), and
-    /// the canonical `RET X30` encoding. Every other word is rejected.
     pub fn decode(word: u32) -> Option<Self> {
         let sf = word & 0x8000_0000 != 0;
         let width = if sf { Width::X64 } else { Width::W32 };
+
+        let rd = (word & 31) as u8;
+        let rn = ((word >> 5) & 31) as u8;
 
         if word & 0x7f80_0000 == 0x5280_0000 {
             let hw = ((word >> 21) & 0x3) as u8;
@@ -67,24 +92,63 @@ impl Instruction {
             }
             return Some(Instruction::Movz {
                 width,
-                rd: (word & 0x1f) as u8,
+                rd,
                 imm16: ((word >> 5) & 0xffff) as u16,
                 shift: hw * 16,
             });
         }
 
+        let imm12 = ((word >> 10) & 0xfff) as u16;
+        let shift = (((word >> 22) & 1) as u8) * 12;
         if word & 0x7f80_0000 == 0x1100_0000 {
-            let rd = (word & 0x1f) as u8;
-            let rn = ((word >> 5) & 0x1f) as u8;
-            if rd == 31 || rn == 31 {
-                return None;
-            }
-            return Some(Instruction::AddImmediate {
+            return Some(Self::AddImmediate {
                 width,
                 rd,
                 rn,
-                imm12: ((word >> 10) & 0xfff) as u16,
-                shift: (((word >> 22) & 1) as u8) * 12,
+                imm12,
+                shift,
+            });
+        }
+        if word & 0xff80_0000 == 0xd100_0000 {
+            return Some(Self::SubImmediate {
+                rd,
+                rn,
+                imm12,
+                shift,
+            });
+        }
+        if word >> 26 == 0b100101 {
+            return Some(Self::BranchLink {
+                displacement: signed_field(word, 26) * 4,
+            });
+        }
+        if word >> 24 == 0x34 {
+            return Some(Self::CompareBranchZero {
+                rt: rd,
+                displacement: signed_field(word >> 5, 19) * 4,
+            });
+        }
+        let load = word & (1 << 22) != 0;
+        if word & 0xff80_0000 == 0xb900_0000 {
+            return Some(Self::WordTransfer {
+                load,
+                rt: rd,
+                rn,
+                offset: imm12 * 4,
+            });
+        }
+        if word & 0xff80_0000 == 0xa900_0000 {
+            let rt2 = ((word >> 10) & 31) as u8;
+            // Loading both results into the same register is constrained unpredictable.
+            if load && rd == rt2 {
+                return None;
+            }
+            return Some(Self::PairTransfer {
+                load,
+                rt: rd,
+                rt2,
+                rn,
+                offset: signed_field(word >> 15, 7) as i16 * 8,
             });
         }
 
@@ -94,6 +158,11 @@ impl Instruction {
 
         None
     }
+}
+
+// Sign-extend the low instruction field before scaling it to a byte offset.
+fn signed_field(value: u32, bits: u32) -> i32 {
+    ((value << (32 - bits)) as i32) >> (32 - bits)
 }
 
 impl fmt::Display for Instruction {
@@ -121,17 +190,83 @@ impl fmt::Display for Instruction {
                 shift,
             } => {
                 f.write_str("add ")?;
-                write_reg(f, width, rd)?;
+                write_immediate_operands(f, width, rd, rn, imm12, shift)
+            }
+            Instruction::SubImmediate {
+                rd,
+                rn,
+                imm12,
+                shift,
+            } => {
+                f.write_str("sub ")?;
+                write_immediate_operands(f, Width::X64, rd, rn, imm12, shift)
+            }
+            Instruction::BranchLink { displacement } => write!(f, "bl .{displacement:+}"),
+            Instruction::CompareBranchZero { rt, displacement } => {
+                f.write_str("cbz ")?;
+                write_reg(f, Width::W32, rt)?;
+                write!(f, ", .{displacement:+}")
+            }
+            Instruction::WordTransfer {
+                load,
+                rt,
+                rn,
+                offset,
+            } => {
+                f.write_str(if load { "ldr " } else { "str " })?;
+                write_reg(f, Width::W32, rt)?;
+                write_address(f, rn, i32::from(offset))
+            }
+            Instruction::PairTransfer {
+                load,
+                rt,
+                rt2,
+                rn,
+                offset,
+            } => {
+                f.write_str(if load { "ldp " } else { "stp " })?;
+                write_reg(f, Width::X64, rt)?;
                 f.write_str(", ")?;
-                write_reg(f, width, rn)?;
-                write!(f, ", #{imm12:#x}")?;
-                if shift != 0 {
-                    write!(f, ", lsl #{shift}")?;
-                }
-                Ok(())
+                write_reg(f, Width::X64, rt2)?;
+                write_address(f, rn, i32::from(offset))
             }
             Instruction::Ret => f.write_str("ret"),
         }
+    }
+}
+
+fn write_immediate_operands(
+    f: &mut fmt::Formatter<'_>,
+    width: Width,
+    rd: u8,
+    rn: u8,
+    imm12: u16,
+    shift: u8,
+) -> fmt::Result {
+    write_base(f, width, rd)?;
+    f.write_str(", ")?;
+    write_base(f, width, rn)?;
+    write!(f, ", #{imm12:#x}")?;
+    if shift != 0 {
+        write!(f, ", lsl #{shift}")?;
+    }
+    Ok(())
+}
+
+fn write_address(f: &mut fmt::Formatter<'_>, rn: u8, offset: i32) -> fmt::Result {
+    f.write_str(", [")?;
+    write_base(f, Width::X64, rn)?;
+    if offset != 0 {
+        write!(f, ", #{offset}")?;
+    }
+    f.write_str("]")
+}
+
+fn write_base(f: &mut fmt::Formatter<'_>, width: Width, index: u8) -> fmt::Result {
+    if index == 31 {
+        f.write_str(if width == Width::X64 { "sp" } else { "wsp" })
+    } else {
+        write_reg(f, width, index)
     }
 }
 
@@ -238,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_movn_subtract_and_conditional_forms() {
+    fn rejects_movn_sub_w_flag_setting_add_and_conditional_branch() {
         assert_eq!(Instruction::decode(0x1280_0000), None);
         assert_eq!(Instruction::decode(0x5100_0400), None);
         assert_eq!(Instruction::decode(0xb100_0400), None);
@@ -246,9 +381,31 @@ mod tests {
     }
 
     #[test]
-    fn rejects_stack_pointer_add_forms() {
-        assert_eq!(Instruction::decode(0x9100_07e0), None);
-        assert_eq!(Instruction::decode(0x1100_07e0), None);
+    fn formats_stack_pointer_add_forms() {
+        assert_eq!(
+            Instruction::decode(0x9100_07e0).unwrap().to_string(),
+            "add x0, sp, #0x1"
+        );
+        assert_eq!(
+            Instruction::decode(0x1100_07e0).unwrap().to_string(),
+            "add w0, wsp, #0x1"
+        );
+    }
+
+    #[test]
+    fn rejects_nearby_unsupported_branch_and_memory_forms() {
+        for word in [
+            0x1400_0000, // B
+            0x3500_0000, // CBNZ W0
+            0xb400_0000, // CBZ X0
+            0xb980_0000, // LDRSW
+            0xf940_0000, // LDR X0
+            0xa9bf_7bfd, // STP pre-index
+            0xa8c1_7bfd, // LDP post-index
+            0xa940_0000, // LDP X0, X0 (overlapping destinations)
+        ] {
+            assert_eq!(Instruction::decode(word), None, "accepted {word:#010x}");
+        }
     }
 
     #[test]

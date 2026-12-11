@@ -1,11 +1,19 @@
 #![forbid(unsafe_code)]
 
-//! A bounded interpreter for a tiny, documented arm64 Mach-O instruction subset.
+//! An interpreter for a bounded arm64 Mach-O instruction subset.
 //!
-//! The library parses a thin, little-endian arm64 executable, resolves
-//! `LC_MAIN` into an executable text segment, and interprets guest
-//! instructions over a private register file. Guest bytes are never mapped or
-//! executed by the host.
+//! Execution starts at `LC_MAIN` with a private, zero-filled 64 KiB stack at
+//! guest addresses `0x7fff_0000_0000..0x7fff_0001_0000`. SP starts at its
+//! aligned upper bound. General registers start at zero except X30, which holds
+//! the outer return address. BL writes the next guest virtual address to X30.
+//! RET through the outer return address finishes execution with the value in X0.
+//!
+//! Instruction fetch and branches stay in the entry's file-backed instruction
+//! section (or executable segment when there are no sections). Only the stack
+//! supports data access. Memory transfers are little-endian and SP-relative
+//! accesses require 16-byte alignment of SP. Each run has an instruction budget.
+//! See [`Instruction`] for the accepted encodings. The host never executes guest
+//! code. The freestanding ABI provides no process arguments or system services.
 
 mod aarch64;
 mod error;
