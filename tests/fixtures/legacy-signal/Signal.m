@@ -44,6 +44,7 @@ static UIButton *button;
 static unsigned enabled;
 @implementation SignalDelegate
 - (void)applicationDidFinishLaunching:(id)application {
+  // Keep a fixed portrait layout so landscape captures show the display rotation.
   window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
   [window setBackgroundColor:[UIColor blueColor]];
   button = [UIButton buttonWithType:1];

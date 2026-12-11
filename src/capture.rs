@@ -1,7 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
-const HELP: &str = "Capture a portrait window from a legacy iOS app using touchHLE on Linux.
+const HELP: &str = "Capture a window from a legacy iOS app using touchHLE on Linux.
 
 Usage: simbox capture [OPTIONS] --output <PNG> <APP>
 
@@ -10,11 +10,15 @@ Options:
       --touchhle <PATH>       touchHLE executable (default: touchHLE on PATH)
       --resources <DIR>       touchHLE resource directory (default: current directory)
       --library-path <PATHS>  override LD_LIBRARY_PATH for touchHLE
-      --device <FAMILY>       iphone (320x480, default) or ipad (768x1024)
+      --device <FAMILY>       iphone (default) or ipad
+      --orientation <MODE>    portrait (default), landscape-left, or landscape-right
       --tap <X,Y>             tap window coordinates from the top left, repeatable
       --settle-ms <N>         wait after window discovery and each tap (default: 2000)
       --timeout <SECS>        total capture deadline (default: 30, maximum: 120)
   -h, --help                  print this help
+
+Window sizes (portrait / landscape): iphone 320x480 / 480x320,
+ipad 768x1024 / 1024x768.
 ";
 
 #[cfg(target_os = "linux")]
@@ -67,10 +71,33 @@ impl Device {
         }
     }
 
-    fn size(self) -> (u32, u32) {
-        match self {
+    fn size(self, orientation: Orientation) -> (u32, u32) {
+        let (width, height) = match self {
             Self::IPhone => (320, 480),
             Self::IPad => (768, 1024),
+        };
+        match orientation {
+            Orientation::Portrait => (width, height),
+            Orientation::LandscapeLeft | Orientation::LandscapeRight => (height, width),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum Orientation {
+    Portrait,
+    LandscapeLeft,
+    LandscapeRight,
+}
+
+#[cfg(target_os = "linux")]
+impl Orientation {
+    fn argument(self) -> Option<&'static str> {
+        match self {
+            Self::Portrait => None, // touchHLE uses portrait by default.
+            Self::LandscapeLeft => Some("--landscape-left"),
+            Self::LandscapeRight => Some("--landscape-right"),
         }
     }
 }
@@ -83,6 +110,7 @@ struct Options {
     resources: PathBuf,
     library_path: Option<OsString>,
     device: Device,
+    orientation: Orientation,
     taps: Vec<(u32, u32)>,
     settle: Duration,
     timeout: Duration,
@@ -96,6 +124,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options
     let mut resources = PathBuf::from(".");
     let mut library_path = None;
     let mut device = Device::IPhone;
+    let mut orientation = Orientation::Portrait;
     let mut taps = Vec::new();
     let mut settle = Duration::from_secs(2);
     let mut timeout = Duration::from_secs(30);
@@ -120,6 +149,18 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options
                     Some("ipad") => Device::IPad,
                     _ => return Err("--device must be iphone or ipad".into()),
                 };
+            }
+            Some("--orientation") => {
+                orientation =
+                    match value()?.to_str() {
+                        Some("portrait") => Orientation::Portrait,
+                        Some("landscape-left") => Orientation::LandscapeLeft,
+                        Some("landscape-right") => Orientation::LandscapeRight,
+                        _ => return Err(
+                            "--orientation must be portrait, landscape-left, or landscape-right"
+                                .into(),
+                        ),
+                    };
             }
             Some("--tap") => {
                 taps.push(
@@ -153,7 +194,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options
     if settle >= timeout {
         return Err("--settle-ms must be shorter than --timeout".into());
     }
-    let (width, height) = device.size();
+    let (width, height) = device.size(orientation);
     for &(x, y) in &taps {
         if x >= width || y >= height {
             return Err(format!(
@@ -168,6 +209,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options
         resources,
         library_path,
         device,
+        orientation,
         taps,
         settle,
         timeout,

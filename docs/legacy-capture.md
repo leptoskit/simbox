@@ -21,6 +21,7 @@ restored the original frame on both screen sizes.
 
 - A Linux touchHLE build with the
   [device family and GLES1-on-GL2 options](https://github.com/touchHLE/touchHLE/blob/trunk/OPTIONS_HELP.txt).
+  Landscape also requires touchHLE's `--landscape-left` and `--landscape-right` options.
   Verification used x86-64 Linux with touchHLE at
   [`ca1de89`](https://github.com/touchHLE/touchHLE/commit/ca1de89c578e79746f33c1332e28efd106c334ba).
 - `Xvfb` with `-displayfd`, `xdotool` with XTEST support, and ImageMagick's
@@ -48,20 +49,33 @@ simbox capture --touchhle /path/to/touchHLE --resources /path/to/runtime \
   --device ipad --tap 160,232 --tap 160,232 --output restored.png /path/to/Example.app
 ```
 
-Pick `iphone` for 320×480 or `ipad` for 768×1024. Both sizes are portrait.
-The app must support the requested device family and keep a single visible
-touchHLE window of that size. Tap coordinates start at `0,0` in the top-left
-corner of the window. Repeated `--tap` flags run in order and only the final
-frame is saved. Use `--settle-ms` to adjust the delay after the window appears
-and after each tap. The default is 2000 ms. The delay allows the app to render
-and has no app-specific readiness signal. The capture deadline defaults to 30
-seconds and can be set to 1–120 seconds using `--timeout`.
+| Device | Portrait (default) | Landscape left or right |
+| --- | --- | --- |
+| `iphone` (default) | 320×480 | 480×320 |
+| `ipad` | 768×1024 | 1024×768 |
+
+Use `--orientation landscape-left` to start touchHLE with the simulated display
+rotated 90° counterclockwise, or `--orientation landscape-right` for clockwise.
+Portrait uses touchHLE's existing startup behavior and expects a portrait window.
+Simbox captures the actual touchHLE window at the selected size. The app must
+support the requested device family and keep a single visible window at those
+dimensions. TouchHLE controls app layout and may change the window geometry if
+the app requests its own orientation. Signal keeps its portrait layout, so
+its button and label appear sideways in both landscape modes.
+
+Tap coordinates start at `0,0` in the top-left corner of the captured window.
+Pick coordinates from the rendered landscape frame when using either landscape
+mode. Repeated `--tap` flags run in order and only the final frame is saved.
+Use `--settle-ms` to adjust the delay after the window appears and after each
+tap. The default is 2000 ms. The delay allows the app to render and has no
+app-specific readiness signal. The capture deadline defaults to 30 seconds and
+can be set to 1–120 seconds using `--timeout`.
 
 Compatibility follows touchHLE's implementation of early iOS APIs. The
 bundled source fixture is the verification target. Supply an extracted
 `.app` with a UTF-8 path, `Info.plist` and an unencrypted executable
 supported by touchHLE. Archive extraction, encrypted apps, modern ARM64
-apps, landscape, and scaled windows are outside this workflow. Use trusted
+apps, and scaled windows are outside this workflow. Use trusted
 apps and runtimes. Display isolation leaves the runtime running with the
 user's normal host permissions.
 
@@ -84,41 +98,61 @@ app=$(tests/fixtures/legacy-signal/build.sh "$work")
 ```
 
 Set `runtime` and `resources` to your touchHLE executable and resource
-directory. Build the Simbox binary with `cargo build --bin simbox` and run
-the following from the repository root.
+directory. If necessary, set `runtime_library_path` for `--library-path`.
+Build the Simbox binary with `cargo build --bin simbox` and run the following
+from the repository root. The recipe checks default portrait and both landscape
+directions on each device. The outside tap is `30,100` in all six cases.
 
 ```bash
-for device in iphone ipad; do
-  out="$work/$device"
+set -euo pipefail
+runtime_args=(--touchhle "$runtime" --resources "$resources")
+if [[ -n ${runtime_library_path:-} ]]; then
+  runtime_args+=(--library-path "$runtime_library_path")
+fi
+
+while read -r device orientation geometry button label_region; do
+  out="$work/$device-$orientation"
   mkdir "$out"
+  orientation_args=()
+  if [[ "$orientation" != portrait ]]; then
+    orientation_args=(--orientation "$orientation")
+  fi
   capture() {
-    target/debug/simbox capture --touchhle "$runtime" --resources "$resources" \
-      --device "$device" "$@" "$app"
+    target/debug/simbox capture "${runtime_args[@]}" --device "$device" \
+      "${orientation_args[@]}" "$@" "$app"
   }
   capture --output "$out/initial.png"
   capture --tap 30,100 --output "$out/outside.png"
-  capture --tap 160,232 --output "$out/enabled.png"
-  capture --tap 160,232 --tap 160,232 --output "$out/restored.png"
+  capture --tap "$button" --output "$out/enabled.png"
+  capture --tap "$button" --tap "$button" --output "$out/restored.png"
 
-  case "$device" in
-    iphone) geometry=320x480 ;;
-    ipad) geometry=768x1024 ;;
-  esac
   for state in initial outside enabled restored; do
-    test "$(magick identify -format '%wx%h' "$out/$state.png")" = "$geometry" || exit 1
+    test "$(magick identify -format '%wx%h' "$out/$state.png")" = "$geometry"
   done
 
   pixel() {
     magick "$1" -crop 1x1+30+100 +repage -depth 8 RGB:- | od -An -tx1 | tr -d ' \n'
   }
-  test "$(pixel "$out/initial.png")" = 0000ff || exit 1
-  test "$(pixel "$out/enabled.png")" = 00ff00 || exit 1
+  label() {
+    magick "$1[$label_region]" -depth 8 RGB:- | sha256sum
+  }
+  test "$(pixel "$out/initial.png")" = 0000ff
+  test "$(pixel "$out/enabled.png")" = 00ff00
+  test "$(label "$out/initial.png")" != "$(label "$out/enabled.png")"
   for state in outside restored; do
-    magick compare -metric AE "$out/initial.png" "$out/$state.png" null: || exit 1
+    magick compare -metric AE "$out/initial.png" "$out/$state.png" null:
+    printf '\n'
   done
-done
+done <<'CASES'
+iphone portrait        320x480  160,232 110x26+105+219
+iphone landscape-left  480x320  232,160 26x110+219+105
+iphone landscape-right 480x320  248,160 26x110+235+105
+ipad   portrait        768x1024 160,232 110x26+105+219
+ipad   landscape-left  1024x768 232,608 26x110+219+553
+ipad   landscape-right 1024x768 792,160 26x110+779+105
+CASES
 ```
 
 The untouched, outside-tap and restored frames match pixel for pixel.
 The enabled frame changes the blue background to green and the button label
-from “Turn signal on” to “Turn signal off” on both devices.
+from “Turn signal on” to “Turn signal off” in each mode on both devices.

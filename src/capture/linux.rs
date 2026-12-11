@@ -114,6 +114,7 @@ pub(super) fn run(options: Options) -> Result<()> {
         .env("ALSOFT_DRIVERS", "null")
         .arg(app)
         .arg(options.device.argument())
+        .args(options.orientation.argument())
         .args(["--scale-hack=1", "--gles1=gles1_on_gl2"])
         .stdout(runtime_log.try_clone()?)
         .stderr(runtime_log.try_clone()?);
@@ -402,7 +403,7 @@ impl Session {
     }
 
     fn capture(&mut self, runtime: &mut Process, options: &Options, mut png: &File) -> Result<()> {
-        let size = options.device.size();
+        let size = options.device.size(options.orientation);
         let window = self.window(runtime, size)?;
         self.settle(runtime, options.settle)?;
         for (x, y) in &options.taps {

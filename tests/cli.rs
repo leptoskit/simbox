@@ -66,6 +66,8 @@ fn capture_help_lists_its_own_arguments() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("--tap <X,Y>"));
+    assert!(stdout.contains("--orientation <MODE>"));
+    assert!(stdout.contains("landscape-left, or landscape-right"));
     assert!(!stdout.contains("--max-steps"));
 }
 
@@ -82,6 +84,25 @@ fn capture_rejects_invalid_arguments_before_launch() {
         (
             vec!["--device", "ipad", "--tap", "0,1024"],
             "outside the selected 768x1024 window",
+        ),
+        (
+            vec!["--orientation", "landscape"],
+            "--orientation must be portrait, landscape-left, or landscape-right",
+        ),
+        (
+            vec!["--tap", "0,320", "--orientation", "landscape-left"],
+            "outside the selected 480x320 window",
+        ),
+        (
+            vec![
+                "--device",
+                "ipad",
+                "--orientation",
+                "landscape-right",
+                "--tap",
+                "1024,0",
+            ],
+            "outside the selected 1024x768 window",
         ),
         (vec!["--timeout", "121"], "between 1 and 120 seconds"),
     ] {
