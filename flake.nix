@@ -11,18 +11,24 @@
         "x86_64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems f;
-      packageFor =
-        system: nixpkgs.legacyPackages.${system}.callPackage ./nix/default.nix { };
+      packageFor = system: nixpkgs.legacyPackages.${system}.callPackage ./nix/default.nix { };
     in
     {
       packages = forAllSystems (
         system:
         let
+          pkgs = nixpkgs.legacyPackages.${system};
           simbox = packageFor system;
         in
         {
           default = simbox;
           inherit simbox;
+        }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          simbox-capture = pkgs.callPackage ./nix/capture.nix {
+            inherit simbox;
+            touchHLE = pkgs.callPackage ./nix/touchhle.nix { };
+          };
         }
       );
 

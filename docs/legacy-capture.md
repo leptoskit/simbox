@@ -1,6 +1,6 @@
 # Legacy iOS window capture
 
-`simbox capture` runs an extracted ARMv7 `.app` through a separately installed
+`simbox capture` runs an extracted ARMv7 `.app` through
 [touchHLE](https://github.com/touchHLE/touchHLE) on Linux. It creates an Xvfb
 display for each run, with a per-run X authority cookie and TCP disabled.
 It finds a visible window using the touchHLE process ID and expected dimensions,
@@ -17,7 +17,29 @@ restored the original frame on both screen sizes.
 | Phone, 320 × 480 | ![Blue phone screen with Turn signal on](https://github.com/user-attachments/assets/7393f1d1-c2cb-4e94-a673-e3645b9692c2) | ![Green phone screen with Turn signal off](https://github.com/user-attachments/assets/b7233b66-442d-4360-99c9-59dcec76f3f8) |
 | Tablet, 768 × 1024 | ![Blue tablet screen with Turn signal on](https://github.com/user-attachments/assets/23d8e305-a737-4a64-b714-aa7f0e7c7ceb) | ![Green tablet screen with Turn signal off](https://github.com/user-attachments/assets/80ad9cfc-e376-4c2f-9ca9-f83e24b842a6) |
 
-## Requirements
+## Capture with Nix on x86-64 Linux
+
+Run this from a checkout with flakes enabled.
+
+```sh
+nix run .#simbox-capture -- capture \
+  --device ipad --tap 160,232 --tap 160,232 --output restored.png /path/to/Example.app
+```
+
+The optional package supplies Xvfb, xdotool, ImageMagick, software Mesa and a
+touchHLE build from [the pinned upstream revision](https://github.com/touchHLE/touchHLE/commit/ca1de89c578e79746f33c1332e28efd106c334ba).
+It supplies touchHLE's default options and its Liberation and Noto fonts.
+The font notices live beside the fonts under `share/touchHLE/touchHLE_fonts`
+in the touchHLE store path, with runtime notices under
+`share/licenses/touchHLE`. The package excludes the upstream prebuilt guest
+dylibs and Apple/Xcode data. Apps that require additional guest libraries are
+outside the bundled setup. You can supply your own runtime or resource
+directory with `--touchhle` and `--resources`.
+
+The default Nix package provides the core Simbox CLI. Use the manual setup for
+that package, for a Cargo build, or for other Linux architectures.
+
+## Manual setup
 
 - A Linux touchHLE build with the
   [device family and GLES1-on-GL2 options](https://github.com/touchHLE/touchHLE/blob/trunk/OPTIONS_HELP.txt).
@@ -98,17 +120,36 @@ app=$(tests/fixtures/legacy-signal/build.sh "$work")
 ```
 
 Set `runtime` and `resources` to your touchHLE executable and resource
-directory. If necessary, set `runtime_library_path` for `--library-path`.
-Build the Simbox binary with `cargo build --bin simbox` and run the following
-from the repository root. The recipe checks default portrait and both landscape
-directions on each device. The outside tap is `30,100` in all six cases.
+directory for manual verification. If the runtime needs an explicit library
+path, set `runtime_library_path`. Build Simbox with `cargo build --bin simbox`.
+For packaged verification, run this instead from the repository root.
+
+```sh
+package=$(nix build .#simbox-capture --no-link --print-out-paths)
+mkdir -p "$work/home" "$work/tmp"
+```
+
+The following Bash recipe checks portrait and both landscape directions for
+each device. It uses ImageMagick 7's `magick` from the verification shell.
+Set `reference` to a previous run's output directory to compare frames.
+Mesa versions can round blended colors differently.
 
 ```bash
 set -euo pipefail
-runtime_args=(--touchhle "$runtime" --resources "$resources")
-if [[ -n ${runtime_library_path:-} ]]; then
-  runtime_args+=(--library-path "$runtime_library_path")
+if [[ -n ${package:-} ]]; then
+  capture_command=(env -i HOME="$work/home" TMPDIR="$work/tmp" PATH=/nonexistent
+                   "$package/bin/simbox" capture)
+else
+  capture_command=(target/debug/simbox capture --touchhle "$runtime" --resources "$resources")
+  if [[ -n ${runtime_library_path:-} ]]; then
+    capture_command+=(--library-path "$runtime_library_path")
+  fi
 fi
+
+changed_pixels() {
+  magick "$1" "$2" -alpha off -compose Difference -composite \
+    -separate -evaluate-sequence Max -threshold 0 -format '%[fx:round(mean*w*h)]' info:
+}
 
 while read -r device orientation geometry button label_region; do
   out="$work/$device-$orientation"
@@ -118,7 +159,7 @@ while read -r device orientation geometry button label_region; do
     orientation_args=(--orientation "$orientation")
   fi
   capture() {
-    target/debug/simbox capture "${runtime_args[@]}" --device "$device" \
+    "${capture_command[@]}" --device "$device" \
       "${orientation_args[@]}" "$@" "$app"
   }
   capture --output "$out/initial.png"
@@ -128,6 +169,12 @@ while read -r device orientation geometry button label_region; do
 
   for state in initial outside enabled restored; do
     test "$(magick identify -format '%wx%h' "$out/$state.png")" = "$geometry"
+    if [[ -n ${reference:-} ]]; then
+      baseline="$reference/$device-$orientation/$state.png"
+      test "$(magick identify -format '%wx%h' "$baseline")" = "$geometry"
+      count=$(changed_pixels "$baseline" "$out/$state.png")
+      printf '%s %s differs from baseline by %s pixels\n' "$device" "$state" "$count"
+    fi
   done
 
   pixel() {
@@ -140,8 +187,7 @@ while read -r device orientation geometry button label_region; do
   test "$(pixel "$out/enabled.png")" = 00ff00
   test "$(label "$out/initial.png")" != "$(label "$out/enabled.png")"
   for state in outside restored; do
-    magick compare -metric AE "$out/initial.png" "$out/$state.png" null:
-    printf '\n'
+    test "$(changed_pixels "$out/initial.png" "$out/$state.png")" = 0
   done
 done <<'CASES'
 iphone portrait        320x480  160,232 110x26+105+219
