@@ -94,3 +94,57 @@ fn rejects_hidden_objective_c_class_flags_before_emitting_results() {
     assert_eq!(err, "unsupported class_ro_t flags or reserved field");
     assert!(report.is_empty(), "{report:?}");
 }
+
+#[test]
+fn decodes_image_offsets_and_rejects_unsupported_chained_layouts() {
+    if !common::llvm_available() {
+        return;
+    }
+    let root = FixtureDir::compile("chains", &["--chained"]);
+    let mut image = root.image();
+    let word = |bytes: &[u8], at: usize| {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+    };
+    let mut cmd = 32;
+    while word(&image, cmd) != 0x8000_0034 {
+        cmd += word(&image, cmd + 4);
+    }
+    let header = word(&image, cmd + 8);
+    let starts = header + word(&image, header + 4);
+    let records: Vec<_> = (0..word(&image, starts))
+        .map(|index| word(&image, starts + 4 + 4 * index))
+        .filter(|&offset| offset != 0)
+        .map(|offset| starts + offset)
+        .collect();
+    // With a preferred __TEXT base of zero, LLD's PTR_64 targets are also
+    // valid PTR_64_OFFSET targets. Exercise the Xcode encoding on Linux CI.
+    for &record in &records {
+        image[record + 6..record + 8].copy_from_slice(&6u16.to_le_bytes());
+    }
+    let mut names = Vec::new();
+    simbox::xctest::list(&image, &mut names).unwrap();
+    assert_eq!(names, b"CompassTests.testNorth\nCompassTests.testSouth\n");
+
+    for (at, value, expected) in [
+        (records[0] + 6, 1u16, "unsupported chained pointer format"),
+        (
+            records[0] + 22,
+            0x4000,
+            "chained pointer outside aligned page slot",
+        ),
+        (
+            header + 20,
+            2,
+            "requires chained fixups version 0, plain imports and uncompressed symbols",
+        ),
+    ] {
+        let mut changed = image.clone();
+        changed[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        let mut names = Vec::new();
+        assert_eq!(
+            simbox::xctest::list(&changed, &mut names).unwrap_err(),
+            expected
+        );
+        assert!(names.is_empty());
+    }
+}

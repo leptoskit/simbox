@@ -1,4 +1,5 @@
-//! Bounded execution of synchronous Objective-C logic tests in simulator bundles.
+//! Metadata discovery and bounded execution of Objective-C simulator logic tests.
+mod chained;
 mod cpu;
 mod dyld;
 mod image;
@@ -13,6 +14,12 @@ use image::{overlaps, Image};
 pub use image::MAX_IMAGE_BYTES;
 
 type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    List,
+    Execute,
+}
 
 fn require(ok: bool, message: &str) -> Result<()> {
     if ok {
@@ -43,6 +50,7 @@ impl Image {
         let mut labels = BTreeSet::new();
         let mut class_names = BTreeSet::new();
         let mut metadata = Vec::new();
+        let mut method_count = 0;
         for slot in classes.clone().step_by(8) {
             let isa = self.rebased_pointer(slot)?;
             require(
@@ -53,12 +61,14 @@ impl Image {
             )?;
             claim_metadata(&mut metadata, isa..isa + 40)?;
             let meta = self.rebased_pointer(isa)?;
-            // The SDK-free profile declares XCTestCase as the root. Its
-            // metaclass is both the isa and superclass of the local metaclass.
+            // The classic fixture declares XCTestCase as the root. SDK builds
+            // bind the metaclass's isa to NSObject and its superclass to XCTestCase.
+            let root = self.imports.get(&meta);
             require(
                 meta % 8 == 0
                     && self.contains("__objc_data", meta, 40)
-                    && self.imports.get(&meta) == Some(&Import::Metaclass)
+                    && (root == Some(&Import::Metaclass)
+                        || (self.purpose == Purpose::List && root == Some(&Import::NSObjectMeta)))
                     && self.imports.get(&(meta + 8)) == Some(&Import::Metaclass),
                 "invalid metaclass",
             )?;
@@ -84,10 +94,11 @@ impl Image {
             )?;
             let header = self.word(base)?;
             let count = header >> 32;
+            method_count += count;
             require(
                 header as u32 == 0x8000_000c
                     && count > 0
-                    && count + methods.len() as u64 <= 256
+                    && method_count <= 256
                     && self.contains("__objc_methlist", base, 8 + 12 * count),
                 "invalid relative method list or too many methods",
             )?;
@@ -111,15 +122,19 @@ impl Image {
                 let name = self.string(sel, &["__objc_methname"])?;
                 let signature =
                     self.string(relative(entry + 4)?, &["__objc_methtype", "__cstring"])?;
-                require(
-                    name.starts_with("test") && !name.contains(':') && signature == "v16@0:8",
-                    &format!("{class}.{name} outside test-only instance-method profile"),
-                )?;
                 let imp = relative(entry + 8)?;
                 require(
                     self.is_function_start(imp),
                     "invalid method implementation: expected a function start",
                 )?;
+                if !name.starts_with("test") || name.contains(':') || signature != "v16@0:8" {
+                    if self.purpose == Purpose::List {
+                        continue;
+                    }
+                    return Err(format!(
+                        "{class}.{name} outside test-only instance-method profile"
+                    ));
+                }
                 require(labels.insert((class, name)), "ambiguous test method")?;
                 methods.push(Method {
                     class,
@@ -147,7 +162,10 @@ impl Image {
         let flags_and_start = self.word(ro)?;
         let size_and_reserved = self.word(ro + 8)?;
         require(
-            flags_and_start as u32 == flags && size_and_reserved >> 32 == 0,
+            // RO_IS_ARC affects ownership during execution, not the file layout.
+            (flags_and_start as u32 == flags
+                || (self.purpose == Purpose::List && flags_and_start as u32 == (flags | 0x80)))
+                && size_and_reserved >> 32 == 0,
             "unsupported class_ro_t flags or reserved field",
         )?;
         require(
@@ -193,7 +211,7 @@ fn claim_metadata(metadata: &mut Vec<Range<u64>>, range: Range<u64>) -> Result<(
 /// Returns process status 0 (pass), 1 (assertion failure), or 2 (unsupported
 /// execution). Bundle-loading and output errors are returned to the caller.
 pub fn run(bytes: &[u8], max_steps: u64, out: &mut impl Write) -> Result<u8> {
-    let image = Image::load(bytes)?;
+    let image = Image::load(bytes, Purpose::Execute)?;
     let methods = image.methods()?;
     let total = methods.len();
     let (mut passed, mut failed, mut unsupported) = (0, 0, 0);
@@ -230,6 +248,22 @@ pub fn run(bytes: &[u8], max_steps: u64, out: &mut impl Write) -> Result<u8> {
     } else {
         0
     })
+}
+
+/// Lists validated direct Objective-C test methods in metadata order.
+/// The complete method list is checked before writing the first name.
+pub fn list(bytes: &[u8], out: &mut impl Write) -> Result<()> {
+    let image = Image::load(bytes, Purpose::List)?;
+    for method in image.methods()? {
+        writeln!(
+            out,
+            "{}.{}",
+            method.class.escape_debug(),
+            method.name.escape_debug()
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
