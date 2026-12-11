@@ -16,7 +16,7 @@ nix run .#simbox-render -- render --profile 393x852@3 --tap 300,1500 \
     --output "$work/phone" "$work/SignalBoard"
 ```
 
-`simbox-render` bundles the provider, its runtime libraries and a private Fontconfig configuration for regular and bold DejaVu Sans. It works with an empty environment once built. The default `simbox` and legacy `simbox-capture` packages keep their existing dependency sets. The Nix renderer was built and replayed on `x86_64-linux`. The `aarch64-linux` output was evaluated and uses the same portable C sources and native nixpkgs packages. A native ARM64 build and replay remain untested.
+`simbox-render` bundles the provider, its runtime libraries and a private Fontconfig configuration for regular and bold DejaVu Sans. It works with an empty environment once built. The default `simbox` and legacy `simbox-capture` packages keep their existing dependency sets. Native `x86_64-linux` and `aarch64-linux` runners built the Nix package and replayed the SignalBoard example at both screen sizes. On each architecture the button callback changed the screen, and a second tap restored the initial frame pixel for pixel. [Native CI results](https://github.com/leptoskit/simbox/actions/runs/48753270228)
 
 ### Ubuntu
 
