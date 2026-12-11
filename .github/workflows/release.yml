@@ -100,22 +100,25 @@ jobs:
 
       - name: Install Rust and the Mach-O fixture toolchain
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET" --component rust-src
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang-18 lld-18
 
       - name: Build, archive, and exercise the extracted executable
         run: |
           test "$(uname -m)" = "$ARCH"
+          umask 022
           cargo "+$RUST_VERSION" build --locked --release --target "$TARGET" --bin simbox
           release_dir="simbox-$TAG-$TARGET"
           mkdir -p "stage/$release_dir" dist smoke
           install -m 755 "target/$TARGET/release/simbox" "stage/$release_dir/simbox"
           install -m 644 LICENSE-MIT LICENSE-UNLICENSE "stage/$release_dir"
+          bash .github/scripts/release-notices.sh "$RUST_VERSION" "$TARGET" "stage/$release_dir"
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C stage -cf - "$release_dir" |
             gzip -n > "dist/$release_dir.tar.gz"
 
           tar -xzf "dist/$release_dir.tar.gz" -C smoke
+          diff -r "stage/$release_dir" "smoke/$release_dir"
           executable="smoke/$release_dir/simbox"
           elf=$(readelf -lWd "$executable")
           if [[ "$elf" == *INTERP* || "$elf" == *NEEDED* ]]; then
