@@ -1,16 +1,86 @@
 # simbox
 
-Simbox runs freestanding ARM64 iOS Simulator programs on Linux. Its Rust
-interpreter supports function calls, stack variables and reads from linked
-constants. The test fixtures build with Linux Clang and LLD without an Apple SDK.
-See the [native runtime scope](docs/native-runtime.md) for the supported ABI.
+Simbox runs freestanding ARM64 Mach-O executables and iOS Simulator `.app`
+bundles on Linux. Its Rust interpreter supports function calls, stack variables
+and reads from linked constants. For the supported ABI, see the
+[native runtime scope](docs/native-runtime.md).
 
-For legacy ARMv7 iOS apps, `simbox capture` uses touchHLE to send taps and
-save the app window as a PNG. The x86-64 Linux capture package includes the runtime.
+## Install and quick start
 
-Use `simbox test Suite.xctest` on Linux to run a small profile of compiled
-Objective-C logic tests. It reports each method, including guest-provided
-assertion diagnostics. [Build and run the XCTest fixture](docs/xctest.md)
+### Linux release downloads
+
+The [latest GitHub Release](https://github.com/leptoskit/simbox/releases/latest)
+ships standalone musl binaries for x86-64 (`x86_64`) and ARM64 (`aarch64`).
+Run this in an empty directory, using the tag from the release you want.
+
+```sh
+version=v0.1.3
+archive="simbox-$version-$(uname -m)-unknown-linux-musl.tar.gz"
+base="https://github.com/leptoskit/simbox/releases/download/$version"
+
+curl -fLO "$base/$archive" &&
+  curl -fLO "$base/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf "$archive" &&
+  "./${archive%.tar.gz}/simbox" --help
+```
+
+`--help` prints the version and available commands. To run a guest, replace
+`--help` with `--trace ./program.macho` or `--trace ./Guest.app`. The
+[arithmetic fixture](#build-and-run-on-linux) gives you a guest to try without
+an Apple SDK.
+
+### Nix
+
+With flakes enabled on x86-64 or ARM64 Linux, run the core CLI directly from
+the default branch on GitHub.
+
+```sh
+nix run github:leptoskit/simbox -- --help
+```
+
+To use Simbox in another flake, select the package for each Linux system. This
+minimal flake makes Simbox its default package on both architectures.
+
+```nix
+{
+  inputs.simbox.url = "github:leptoskit/simbox";
+
+  outputs = { self, simbox }: {
+    packages.x86_64-linux.default = simbox.packages.x86_64-linux.simbox;
+    packages.aarch64-linux.default = simbox.packages.aarch64-linux.simbox;
+  };
+}
+```
+
+Save this as `flake.nix` and stage it if you use Git. Run `nix flake lock`
+and commit `flake.lock` to pin the revision. Run `nix run . -- --help`
+from the consuming flake.
+
+### Legacy iOS capture on Linux
+
+On x86-64 Linux, the optional `simbox-capture` package in the GitHub flake
+supplies touchHLE and its graphics dependencies. Use it with an extracted
+ARMv7 `.app` supported by touchHLE.
+
+```sh
+nix run github:leptoskit/simbox#simbox-capture -- capture \
+  --device iphone --tap 160,232 --output capture.png /path/to/Example.app
+```
+
+The standalone release binary supports capture with a separately installed touchHLE
+runtime and graphics tools. The [capture guide](docs/legacy-capture.md) covers
+manual setup and includes [phone and tablet screenshots](docs/legacy-capture.md#signal-screenshots)
+and an [SDK-free fixture recipe](docs/legacy-capture.md#build-and-capture-the-sdk-free-fixture).
+
+## Experimental XCTest support
+
+Starting with v0.1.3, `simbox test Suite.xctest` runs a narrow profile of
+synchronous Objective-C logic tests in flat ARM64
+iOS Simulator bundles and reports each method with guest-provided assertion
+diagnostics.
+Compatibility is limited to the documented SDK-free profile.
+[Build and run the XCTest fixture](docs/xctest.md)
 
 ## Supported freestanding subset
 
@@ -88,20 +158,6 @@ The SDK-free
 acceptance test assembles a bundle around the LLVM-linked
 [freestanding C fixture](tests/fixtures/stack_call.c).
 
-## Legacy iOS capture on Linux
-
-On x86-64 Linux with Nix flakes enabled, use the optional capture package from
-a checkout of this repository:
-
-```sh
-nix run .#simbox-capture -- capture \
-  --device iphone --tap 160,232 --output capture.png /path/to/Example.app
-```
-
-Use an extracted ARMv7 `.app` supported by touchHLE. The [capture guide](docs/legacy-capture.md)
-covers manual setup and includes [phone and tablet screenshots](docs/legacy-capture.md#signal-screenshots)
-alongside the [SDK-free fixture recipe](docs/legacy-capture.md#build-and-capture-the-sdk-free-fixture).
-
 ## Library
 
 ```rust
@@ -115,14 +171,7 @@ println!("x0 = {}", execution.return_value);
 budget, and `Program::execute_with` accepts custom `RunOptions` and an
 instruction trace callback.
 
-## Nix
-
-On x86-64 or ARM64 Linux with flakes enabled, run an existing Mach-O file
-directly from the GitHub flake:
-
-```sh
-nix run github:leptoskit/simbox -- --trace ./program.macho
-```
+## Develop with Nix
 
 The reusable package expression is
 [nix/default.nix](nix/default.nix), consumed with
@@ -135,10 +184,10 @@ nix develop
 nix run . -- --trace target/fixtures/movz_add_ret
 ```
 
-The flake exposes `packages.<system>.default`/`simbox` and checks for the
-package, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` on
-Linux. The LLVM fixture tests skip inside the Nix sandbox when `clang` and
-`ld64.lld` are unavailable; the hand-built Mach-O tests still run.
+The flake checks the package, `cargo fmt --check`, and
+`cargo clippy --all-targets -- -D warnings` on Linux. The LLVM fixture tests
+skip inside the Nix sandbox when `clang` and `ld64.lld` are unavailable. The
+hand-built Mach-O tests still run.
 
 In an uncommitted checkout, use `path:$PWD` (for example
 `nix flake check path:$PWD`) because Nix ignores untracked files in a Git
@@ -174,4 +223,7 @@ tools to run successfully before invoking the test suite.
 
 ## License
 
-Licensed under either of MIT or the Unlicense, at your option.
+Simbox's independently written Rust code is available under the [MIT License](LICENSE-MIT)
+or [the Unlicense](LICENSE-UNLICENSE), at your option. The Linux release
+archives include both license files and dependency and runtime notices in
+`THIRD-PARTY-NOTICES/`.
