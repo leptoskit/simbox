@@ -79,8 +79,9 @@ Starting with v0.1.3, `simbox test Suite.xctest` runs a narrow profile of
 synchronous Objective-C logic tests in flat ARM64
 iOS Simulator bundles and reports each method with guest-provided assertion
 diagnostics.
-Compatibility is limited to the documented SDK-free profile.
-[Build and run the XCTest fixture](docs/xctest.md)
+With Linux Clang and Mach-O LLD installed, the current source can also compile a
+test file with `simbox build-test ReadingTests.m --output Suite.xctest`.
+[Build and run the example and see the supported assertions](docs/xctest.md)
 
 ## Supported freestanding subset
 

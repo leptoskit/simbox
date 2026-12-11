@@ -163,6 +163,11 @@ jobs:
           }
 
           unset SDKROOT
+          "$executable" build-test examples/ReadingTests.m -DREADING=8 --output smoke/from-source/Probe.xctest
+          check_xctest from-source 1 'FAIL ReadingTests.testReading' 'the sampled reading must be seven' \
+            'truth check ran after equality' 'XCTAssertFalse failed' 'PASS ReadingTests.testControl' \
+            'total=2 passed=1 failed=1 unsupported=0'
+
           bash tests/fixtures/xctest/build.sh smoke/baseline
           check_xctest baseline 0 'PASS GaugeTests.testReading steps=' 'PASS GaugeTests.testControl steps=' \
             'total=2 passed=2 failed=0 unsupported=0'
