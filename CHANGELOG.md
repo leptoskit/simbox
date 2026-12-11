@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 This changelog is managed by [monochange](https://github.com/monochange/monochange).
 
+## [0.1.2](https://github.com/leptoskit/simbox/releases/tag/v0.1.2) (2026-12-11)
+
+### Features
+
+#### Read linked ARM64 global data
+
+Execute freestanding ARM64 guest code that uses `ADRP` and a 32-bit load to read
+file-backed data. Guest image reads respect segment bounds and permissions.
+Stores remain limited to the guest stack.
+
+- **Launch freestanding ARM64 code from iOS Simulator bundles.** Pass a flat .app directory to simbox to run its declared executable with the existing instruction budget. Bundle mode reads XML and binary property lists and requires the iOS Simulator Mach-O platform.
+#### Capture legacy iOS app windows on Linux
+
+Use a separately installed touchHLE runtime to capture 320×480 iPhone or
+768×1024 iPad windows to a PNG, with optional taps in window coordinates.
+
+### Fixes
+
+- **Reduce execution time in the untraced ARM64 interpreter.** Select tracing once per run and inline the common instruction decoder. Traced and untraced guests retain one interpreter and the same execution budget.
+- **Include third-party notices in Linux downloads.** Ship the original dependency and runtime license and copyright notices with both static Linux downloads.
+- **Publish Linux binaries when a new draft takes time to appear.** Upload verified release assets using the draft ID returned by GitHub so the first publish attempt can continue while the release list is stale.
+
 ## [0.1.1](https://github.com/leptoskit/simbox/releases/tag/v0.1.1) (2026-12-11)
 
 ### Features
