@@ -1,0 +1,88 @@
+name: Nix renderer
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/nix-render.yml
+      - flake.nix
+      - flake.lock
+      - nix/arm64-ui.nix
+      - nix/default.nix
+      - Cargo.toml
+      - Cargo.lock
+      - LICENSE-*
+      - src/**
+      - tests/**
+      - providers/arm64-ui/**
+      - examples/signal-board/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render SignalBoard (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32, verifies the pinned Nix installer
+        with:
+          enable_kvm: false
+          set_as_trusted_user: false
+
+      - name: Install replay dependencies
+        run: |
+          if command -v cc >/dev/null && command -v jq >/dev/null && pkg-config --exists cairo; then
+            exit 0
+          fi
+          # The replay uses only Ubuntu packages. Extra runner mirrors can fail independently.
+          ubuntu_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_sources[@]}" update
+          sudo apt-get "${ubuntu_sources[@]}" install --no-install-recommends -y build-essential jq libcairo2-dev pkg-config
+
+      - name: Build and replay the packaged renderer
+        env:
+          EXPECTED_SYSTEM: ${{ matrix.system }}
+        run: |
+          test "$(uname -m)-linux" = "$EXPECTED_SYSTEM"
+          nix --version
+          package=$(nix build --no-update-lock-file --no-link --print-out-paths .#simbox-render)
+
+          work=$(mktemp -d "$RUNNER_TEMP/simbox-render.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          nix shell --no-update-lock-file --inputs-from . \
+            nixpkgs#llvmPackages.clang-unwrapped nixpkgs#lld \
+            -c bash examples/signal-board/build.sh "$work/SignalBoard"
+
+          export PATH="$package/bin:/usr/bin:/bin"
+          if command -v simbox-arm64-ui; then
+            echo 'The provider must come from the package wrapper.' >&2
+            exit 1
+          fi
+
+          (
+            cd "$work" || exit
+            env -i "$package/bin/simbox" render --profile 393x852@3 \
+              --output "$work/standalone" -- "$work/SignalBoard"
+          )
+          test -s "$work/standalone/000.png"
+          test -s "$work/standalone/trace.jsonl"
+
+          examples/signal-board/replay.sh "$work/SignalBoard" "$work/replay"
