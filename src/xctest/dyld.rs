@@ -8,7 +8,7 @@ use crate::macho::read_u32;
 use super::image::{contains, overlaps, Image, SLIDE};
 use super::{require, Result};
 
-const MAX_FIXUPS: usize = 65536;
+pub(super) const MAX_FIXUPS: usize = 65536;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Import {
@@ -18,6 +18,9 @@ pub(super) enum Import {
     StringClass,
     Cache,
     Binder,
+    // Metadata-only chained imports. The classic binder never resolves these.
+    NSObjectMeta,
+    Opaque,
 }
 
 impl Import {
@@ -180,7 +183,7 @@ impl Cursor {
     }
 }
 
-fn patch(image: &mut Image, addr: u64, value: u64) -> Result<()> {
+pub(super) fn patch(image: &mut Image, addr: u64, value: u64) -> Result<()> {
     let pos = image.offset(addr, 8).ok_or("fixup outside section")?;
     image.bytes[pos..pos + 8].copy_from_slice(&value.to_le_bytes());
     Ok(())

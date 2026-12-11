@@ -54,6 +54,10 @@ fn passes_and_reports_guest_failure_without_losing_the_control_case() {
         return;
     }
     let baseline = Fixture::compile("baseline", &[]);
+    assert_eq!(
+        baseline.run(&["--list"], 0),
+        "GaugeTests.testReading\nGaugeTests.testControl\n"
+    );
     let output = baseline.run(&[], 0);
     assert!(
         output.contains("PASS GaugeTests.testReading")
@@ -90,6 +94,39 @@ fn passes_and_reports_guest_failure_without_losing_the_control_case() {
         output.contains("Cases.m:44: negative reading")
             && output.contains("total=2 passed=0 failed=2"),
         "{output}"
+    );
+}
+
+#[test]
+fn lists_only_direct_test_methods_from_stripped_chained_bundles() {
+    if !common::llvm_available() {
+        return;
+    }
+    let original = Fixture::compile("discovery", &["--chained"]);
+    assert_eq!(
+        original.run(&["--list"], 0),
+        "CompassTests.testNorth\nCompassTests.testSouth\n"
+    );
+    assert_eq!(
+        original.run(&[], 2),
+        "UNSUPPORTED bundle: chained fixups require test --list\n"
+    );
+    let renamed = Fixture::compile(
+        "chained-renamed",
+        &[
+            "--chained",
+            "-DCASE_CLASS=MeridianTests",
+            "-DCASE_METHOD=testWest",
+        ],
+    );
+    assert_eq!(
+        renamed.run(&["--list"], 0),
+        "MeridianTests.testWest\nMeridianTests.testSouth\n"
+    );
+    let unrelated = Fixture::compile("unrelated", &["--chained", "-DXCTestCase=DifferentBase"]);
+    assert_eq!(
+        unrelated.run(&["--list"], 2),
+        "UNSUPPORTED bundle: requires direct XCTestCase subclass\n"
     );
 }
 

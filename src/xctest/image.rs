@@ -1,11 +1,11 @@
-//! File-backed, slid mappings for the classic-dyld MH_BUNDLE profile.
+//! Checked file-backed sections and fixup metadata for a simulator MH_BUNDLE.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::macho::{check_platform, read_name, read_u32, read_u64};
 
 use super::dyld;
-use super::{require, Result};
+use super::{chained, require, Purpose, Result};
 
 pub(super) const SLIDE: u64 = 0x1000_0000;
 /// Maximum on-disk size accepted for a test executable.
@@ -23,6 +23,7 @@ pub(super) struct Section {
 }
 
 pub(super) struct Image {
+    pub purpose: Purpose,
     pub bytes: Vec<u8>,
     pub segments: Vec<Segment>, // dyld opcodes index load-command order
     pub sections: BTreeMap<String, Section>,
@@ -32,7 +33,7 @@ pub(super) struct Image {
 }
 
 impl Image {
-    pub fn load(bytes: &[u8]) -> Result<Self> {
+    pub fn load(bytes: &[u8], purpose: Purpose) -> Result<Self> {
         require(
             (32..=MAX_IMAGE_BYTES).contains(&bytes.len()),
             "invalid bundle image size",
@@ -48,6 +49,7 @@ impl Image {
         require(end <= bytes.len() as u64, "truncated load commands")?;
         let mut rest = &bytes[32..end as usize];
         let mut image = Self {
+            purpose,
             bytes: bytes.to_vec(),
             sections: BTreeMap::new(),
             segments: Vec::new(),
@@ -57,6 +59,8 @@ impl Image {
         };
         let mut simulator = false;
         let mut fixups = None;
+        let mut libraries = Vec::new();
+        let mut opaque_ranges = Vec::new();
         let mut function_starts = None;
         for _ in 0..read_u32(bytes, 16) {
             require(rest.len() >= 8, "truncated load command")?;
@@ -82,6 +86,25 @@ impl Image {
                         "invalid LC_DYLD_INFO_ONLY",
                     )?;
                 }
+                0x8000_0034 if purpose == Purpose::List => {
+                    require(
+                        size == 16 && fixups.replace(cmd).is_none(),
+                        "invalid or conflicting LC_DYLD_CHAINED_FIXUPS",
+                    )?;
+                }
+                0x8000_0034 => return Err("chained fixups require test --list".into()),
+                // Inspect only the declared dependency names. Never open them.
+                0xc if purpose == Purpose::List && size >= 24 => {
+                    libraries.push(command_string(cmd, 24)?);
+                }
+                0x8000_001c if purpose == Purpose::List && size >= 16 => {
+                    command_string(cmd, 12)?;
+                }
+                0x2a if purpose == Purpose::List && size == 16 => (),
+                // Exports and signature data are opaque to metadata discovery.
+                0x8000_0033 | 0x1d if purpose == Purpose::List && size == 16 => {
+                    opaque_ranges.push(cmd);
+                }
                 // Symbol/debug tables don't participate in discovery or execution.
                 2 if size == 24 => (),
                 11 if size == 80 && read_u32(cmd, 68) == 0 && read_u32(cmd, 76) == 0 => (),
@@ -103,12 +126,24 @@ impl Image {
         )?;
         let starts =
             image.linkedit_range(function_starts.ok_or("missing LC_FUNCTION_STARTS")?, 8)?;
-        dyld::apply(
-            &mut image,
-            bytes,
-            fixups.ok_or("missing classic dyld information")?,
-            &starts,
-        )?;
+        let fixups = fixups.ok_or("missing dyld fixups")?;
+        if read_u32(fixups, 0) == 0x8000_0034 {
+            let range = image.linkedit_range(fixups, 8)?;
+            require(
+                !overlaps(&range, &starts),
+                "overlapping chained fixups and function starts",
+            )?;
+            for cmd in opaque_ranges {
+                let opaque = image.linkedit_range(cmd, 8)?;
+                require(
+                    !overlaps(&range, &opaque) && !overlaps(&starts, &opaque),
+                    "overlapping __LINKEDIT metadata ranges",
+                )?;
+            }
+            chained::apply(&mut image, &bytes[range], &libraries)?;
+        } else {
+            dyld::apply(&mut image, bytes, fixups, &starts)?;
+        }
         image.function_starts = image.load_function_starts(&bytes[starts])?;
         Ok(image)
     }
@@ -212,6 +247,10 @@ impl Image {
             // Section types matter even for familiar names: zero-fill and initializer
             // sections, for example, have different loading semantics.
             let (segment, section_type) = match key.as_str() {
+                "__objc_stubs" | "__gcc_except_tab" if self.purpose == Purpose::List => {
+                    ("__TEXT", 0)
+                }
+                "__objc_classrefs" if self.purpose == Purpose::List => ("__DATA", 0),
                 "__text" | "__stub_helper" => ("__TEXT", 0),
                 "__stubs" => ("__TEXT", 8),
                 "__cstring" | "__objc_methname" | "__objc_classname" | "__objc_methtype" => {
@@ -304,6 +343,19 @@ impl Image {
         require(bytes[..len].is_ascii(), "non-ASCII string")?;
         std::str::from_utf8(&bytes[..len]).map_err(|e| e.to_string())
     }
+}
+
+fn command_string(cmd: &[u8], minimum: usize) -> Result<&[u8]> {
+    let start = read_u32(cmd, 8) as usize;
+    let data = cmd
+        .get(start..)
+        .ok_or("invalid load command string offset")?;
+    let end = data
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or("unterminated load command string")?;
+    require(start >= minimum && end > 0, "invalid load command string")?;
+    Ok(&data[..end])
 }
 
 fn decode_function_starts(mut data: &[u8], mut addr: u64, text: &Range<u64>) -> Result<Vec<u64>> {

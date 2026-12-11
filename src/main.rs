@@ -24,10 +24,11 @@ fn help_text() -> String {
          Usage: simbox [OPTIONS] <FILE>\n\
          \x20      simbox capture [OPTIONS] --output <PNG> <APP>\n\
          \n\
-         On Unix: simbox test [--max-steps N] <Suite.xctest>\n{}
+         On Unix: simbox test [--list | --max-steps N] <Suite.xctest>\n{}
          \n\
          Options:\n\
          \x20 -t, --trace          print each executed instruction\n\
+         \x20     --list           list test methods without executing them (test only)\n\
          \x20     --max-steps <N>  instruction budget (default {})\n\
          \x20 -h, --help           print this help\n\
          \n\
@@ -43,6 +44,8 @@ fn help_text() -> String {
 }
 
 struct Cli {
+    #[cfg(unix)]
+    list: bool,
     path: PathBuf,
     trace: bool,
     max_steps: u64,
@@ -57,9 +60,8 @@ fn main() {
     if args.next_if(|arg| arg == "build-test").is_some() {
         process::exit(build_test::main(args));
     }
-    #[cfg(unix)]
-    let test = args.next_if(|arg| arg == "test").is_some();
-    match parse_args(args) {
+    let test = cfg!(unix) && args.next_if(|arg| arg == "test").is_some();
+    match parse_args(args, test) {
         #[cfg(unix)]
         Ok(Some(cli)) if test => match run_tests(cli) {
             Ok(status) => process::exit(i32::from(status)),
@@ -82,13 +84,19 @@ fn main() {
     }
 }
 
-fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Cli>, String> {
+fn parse_args(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    test: bool,
+) -> Result<Option<Cli>, String> {
+    let mut list = false;
     let mut trace = false;
-    let mut max_steps = RunOptions::DEFAULT_MAX_STEPS;
+    let mut max_steps = None;
     let mut path = None;
 
     while let Some(arg) = args.next() {
-        if arg == "--trace" || arg == "-t" {
+        if test && arg == "--list" {
+            list = true;
+        } else if arg == "--trace" || arg == "-t" {
             trace = true;
         } else if arg == "--help" || arg == "-h" {
             print!("{}", help_text());
@@ -100,12 +108,13 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Opti
             let text = value
                 .to_str()
                 .ok_or_else(|| "--max-steps must be valid UTF-8".to_string())?;
-            max_steps = text
+            let steps = text
                 .parse::<u64>()
                 .map_err(|_| format!("invalid --max-steps value `{text}`"))?;
-            if max_steps == 0 {
+            if steps == 0 {
                 return Err("--max-steps must be greater than zero".to_string());
             }
+            max_steps = Some(steps);
         } else if let Some(text) = arg.to_str() {
             if text.starts_with('-') && text != "-" {
                 return Err(format!("unknown option `{text}`"));
@@ -123,10 +132,15 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Opti
     }
 
     let path = path.ok_or_else(|| "missing input path".to_string())?;
+    if list && (trace || max_steps.is_some()) {
+        return Err("--list cannot be combined with execution options".into());
+    }
     Ok(Some(Cli {
+        #[cfg(unix)]
+        list,
         path,
         trace,
-        max_steps,
+        max_steps: max_steps.unwrap_or(RunOptions::DEFAULT_MAX_STEPS),
     }))
 }
 
@@ -188,5 +202,9 @@ fn run_tests(cli: Cli) -> Result<u8, String> {
         return Err("expected an .xctest directory".into());
     }
     let image = bundle::read(&cli.path, true)?;
+    if cli.list {
+        simbox::xctest::list(&image, &mut std::io::stdout().lock())?;
+        return Ok(0);
+    }
     simbox::xctest::run(&image, cli.max_steps, &mut std::io::stdout().lock())
 }
