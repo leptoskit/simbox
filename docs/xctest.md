@@ -82,7 +82,7 @@ The guest supplies the description, file, line and expected flag. A recorded fai
 - A simulator `MH_BUNDLE` linked with classic pointer rebases and flat-namespace binds, or the checked chained layout described above. The loader applies a slide and eagerly resolves the supported lazy message-send binding. It accepts only the section layout and imports needed for these bundles.
 - Direct `XCTestCase` subclasses with relative Objective-C method lists. Each instance method must have a selector starting with `test`, take no explicit arguments and return void. Discovery follows the class list, superclass binding, class metadata, selector references and relative implementation offsets. Discovery rejects lifecycle overrides, extra methods, class methods and ivars before running tests.
 - Each invocation starts at its discovered implementation with a fresh receiver, registers, condition state, 64 KiB stack and failure log. The fixed-up image is immutable during execution. Guest stores go to the private stack. Instruction fetch stays inside the marked text and stub sections.
-- The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, W/X immediate and shifted-register CMP, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register and stack pair prologues/epilogues. Only B.EQ and B.NE consume the comparison flag. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
+- The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, W/X immediate and shifted-register CMP, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register, stack pair prologues/epilogues and signed-offset STP W without writeback. Only B.EQ and B.NE consume the comparison flag. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
 - Up to 256 test methods per bundle. Each method has a 250 ms wall-clock deadline and a 1,024-step ceiling including external dispatches. `--max-steps N` can lower the ceiling. A method that encounters an unsupported instruction, message, memory access or execution limit reports `UNSUPPORTED`. Other discovered methods still run. Any unsupported outcome takes exit status 2, including discovery errors.
 
 The runner checks method implementation addresses against `LC_FUNCTION_STARTS` before it reports any results. It limits manifest traversal to 4,096 events, 32 collection levels and 512 KiB of decoded strings and data.
@@ -100,14 +100,20 @@ With 42, both methods pass (exit 0). With 41, `testInputEquality` reports 41 ver
 
 The chained execution profile models `getenv`, signed 32-bit `atoi`, Objective-C messaging for integer boxing and equality formatting, the exercised XCTest description, format and failure calls, and ARC return-value claims, releases and strong-slot clearing. Two-level bindings check the library identity. An unmodeled GOT binding can remain dormant. A guest load from that binding, a different assertion format, or an unhandled call stops that method with status 2. Apple framework code, exception unwinding, general Foundation formatting, Swift XCTest, async tests, hosted suites, XCUITest and `.xctestrun` orchestration are outside this profile.
 
-The independently authored ARC fixture uses Linux Clang at `-O0` and calls `objc_msgSend` directly. Its equality compares against 17 and uses a different environment key, class and selectors. The Xcode-built reference also exercises selector-specific stubs and two-level library bindings. Optimized builds can emit additional ARM64 instructions, including word-register pair stores. An unimplemented instruction returns status 2.
+The independently authored Altitude fixture calls `objc_msgSend` directly and compares the guest's `SUMMIT` value with 17. Verified builds at `-O0`, `-O1` and `-Os` use Clang 18.1.3 or 21.1.8 with LLD 21.1.8. Both optimized builds use a signed-offset `STP` to write two 32-bit values to the private stack. They also pass the same checks with LLD 22.1.2, 22.1.8 and 23.1.1. The Xcode-built reference also exercises selector-specific stubs and two-level library bindings. Instructions outside this profile, such as `CSEL`, return status 2. [Altitude.m](../tests/fixtures/xctest/Altitude.m)
 
 The model accepts a single ownership claim per temporary object. A repeated claim returns status 2. Guest `getenv` stops at the first equals sign in its argument, matching Darwin's variable-name lookup. [Darwin libc implementation](https://github.com/apple-oss-distributions/Libc/blob/main/stdlib/FreeBSD/getenv.c#L43-L73)
 
 ```sh
-tests/fixtures/xctest/build.sh target/fixtures/altitude --modern
-PATH='' target/debug/simbox test --env SUMMIT=17 target/fixtures/altitude/Probe.xctest
-PATH='' target/debug/simbox test --env SUMMIT=-11 target/fixtures/altitude/Probe.xctest
+cargo build --locked
+for opt in -O1 -Os; do
+    out="target/fixtures/altitude${opt}"
+    tests/fixtures/xctest/build.sh "$out" --modern "$opt"
+    PATH='' target/debug/simbox test --env SUMMIT=17 "$out/Probe.xctest"
+    PATH='' target/debug/simbox test --env SUMMIT=-11 "$out/Probe.xctest" || test "$?" -eq 1
+done
 ```
+
+With 17, `testSummit` and `testHorizon` pass (exit 0). With -11, `testSummit` reports -11 versus 17 at `Altitude.m:31`, and `testHorizon` passes (exit 1).
 
 The loader and interpreter use original Rust code and published binary interfaces. The fixture declares the public failure method directly. [Mach-O loader and dyld opcodes](https://github.com/apple-oss-distributions/cctools/blob/main/include/mach-o/loader.h) · [Objective-C metadata layouts](https://github.com/apple-oss-distributions/objc4/blob/main/runtime/objc-runtime-new.h) · [XCTest failure method](https://developer.apple.com/documentation/xctest/xctestcase/recordfailure%28withdescription%3Ainfile%3Aatline%3Aexpected%3A%29)
