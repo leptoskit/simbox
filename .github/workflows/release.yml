@@ -197,17 +197,17 @@ jobs:
             [inputs | capture("^(?<digest>[0-9a-f]{64})  (?<name>.+)$")
               | .digest |= ("sha256:" + .)] | sort_by(.name)
           ')
-          verify_tag
           release=$(find_release)
+          verify_tag
           if [[ "$release" == null ]]; then
             printf '%s' "$NOTES" | base64 --decode > release-notes.md
             printf '\n\n<!-- simbox-release-commit: %s -->\n' "$REVISION" >> release-notes.md
-            gh release create "$TAG" --draft --verify-tag --target "$REVISION" \
-              --title "$TAG" --notes-file release-notes.md
-            release=$(find_release)
+            release=$(gh api --method POST "repos/$GH_REPO/releases" \
+              -f tag_name="$TAG" -f target_commitish="$REVISION" -f name="$TAG" \
+              -F body=@release-notes.md -F draft=true)
           fi
 
-          release_id=$(jq -er '.id' <<< "$release")
+          release_id=$(jq -er --arg tag "$TAG" 'select(.tag_name == $tag) | .id | numbers' <<< "$release")
           if [[ $(jq -r '.draft' <<< "$release") == false ]]; then
             verify_assets "$release_id"
             echo "$TAG is already published with matching assets."
@@ -219,7 +219,16 @@ jobs:
             exit 1
           fi
 
-          gh release upload "$TAG" "${assets[@]}" --clobber
+          for asset in "${assets[@]}"; do
+            existing_id=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .id' <<< "$release")
+            if [[ -n "$existing_id" ]]; then
+              gh api --method DELETE "repos/$GH_REPO/releases/assets/$existing_id"
+            fi
+            curl --fail --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" --header 'Content-Type: application/octet-stream' \
+              --upload-file "$asset" \
+              "https://uploads.github.com/repos/$GH_REPO/releases/$release_id/assets?name=$asset" >/dev/null
+          done
           verify_assets "$release_id"
           verify_tag
           gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false --jq '.html_url'
