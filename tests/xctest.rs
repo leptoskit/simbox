@@ -32,6 +32,7 @@ impl Fixture {
             .args(args)
             .arg(self.suite())
             .env("PATH", "")
+            .env("SUMMIT", "999") // host environment must never leak into the guest
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(status), "{output:?}");
@@ -109,7 +110,7 @@ fn lists_only_direct_test_methods_from_stripped_chained_bundles() {
     );
     assert_eq!(
         original.run(&[], 2),
-        "UNSUPPORTED bundle: chained fixups require test --list\n"
+        "UNSUPPORTED bundle: CompassTests.setUp outside test-only instance-method profile\n"
     );
     let renamed = Fixture::compile(
         "chained-renamed",
@@ -128,6 +129,81 @@ fn lists_only_direct_test_methods_from_stripped_chained_bundles() {
         unrelated.run(&["--list"], 2),
         "UNSUPPORTED bundle: requires direct XCTestCase subclass\n"
     );
+}
+
+#[test]
+fn executes_arc_integer_assertions_with_an_isolated_guest_environment() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("arc", &["--modern"]);
+    for args in [&[][..], &["--env", "SUMMIT=17"], &["--env", "OTHER=999"]] {
+        assert!(suite
+            .run(args, 0)
+            .contains("total=2 passed=2 failed=0 unsupported=0"));
+    }
+    let failed = suite.run(&["--env", "SUMMIT=  -11m"], 1);
+    for expected in [
+        "FAIL AltitudeTests.testSummit",
+        "PASS AltitudeTests.testHorizon",
+        "Altitude.m:31:",
+        "((altitude) equal to (target))",
+        r#"(\"-11\") is not equal to (\"17\") - check elevation"#,
+        "total=2 passed=1 failed=1 unsupported=0",
+    ] {
+        assert!(failed.contains(expected), "{failed}");
+    }
+    assert!(suite
+        .run(&["--env", "SUMMIT=2147483648"], 2)
+        .contains("atoi outside signed int"));
+    assert!(suite
+        .run(&["--env", "SUMMIT=17", "--env", "SUMMIT=3"], 2)
+        .contains("duplicate guest environment key"));
+
+    // Returning from the handler still leaves guest cleanup and the epilogue.
+    // One step short of the observed failing path must remain unsupported.
+    let steps = failed
+        .lines()
+        .find_map(|line| line.strip_prefix("FAIL AltitudeTests.testSummit steps="))
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let limited = suite.run(
+        &[
+            "--env",
+            "SUMMIT=-11",
+            "--max-steps",
+            &(steps - 1).to_string(),
+        ],
+        2,
+    );
+    assert!(limited.contains("Altitude.m:31:"), "{limited}");
+    assert!(
+        limited.contains("total=2 passed=1 failed=0 unsupported=1"),
+        "{limited}"
+    );
+
+    // An unresolved handler on an untaken branch is inert. Reaching its
+    // import stub must fail closed instead of swallowing the guest assertion.
+    let executable = suite.suite().join("Probe");
+    let mut image = fs::read(&executable).unwrap();
+    let mut command = 32;
+    while u32_at(&image, command) != 0x8000_0034 {
+        command += u32_at(&image, command + 4) as usize;
+    }
+    let fixups = u32_at(&image, command + 8) as usize;
+    let names = fixups + u32_at(&image, fixups + 12) as usize;
+    let handler = b"__XCTFailureHandler\0";
+    let at = image[names..]
+        .windows(handler.len())
+        .position(|name| name == handler)
+        .unwrap();
+    image[names + at] = b'Z';
+    fs::write(executable, image).unwrap();
+    assert!(suite.run(&[], 0).contains("total=2 passed=2"));
+    assert!(suite
+        .run(&["--env", "SUMMIT=0"], 2)
+        .contains("total=2 passed=1 failed=0 unsupported=1"));
 }
 
 #[test]

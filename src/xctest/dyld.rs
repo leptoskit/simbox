@@ -18,7 +18,16 @@ pub(super) enum Import {
     StringClass,
     Cache,
     Binder,
-    // Metadata-only chained imports. The classic binder never resolves these.
+    NSString,
+    NSValue,
+    Getenv,
+    Atoi,
+    Description,
+    Format,
+    Handler,
+    RetainAutoreleased,
+    Release,
+    StoreStrong,
     NSObjectMeta,
     Opaque,
 }
@@ -35,7 +44,22 @@ impl Import {
             _ => return Err(format!("unsupported import {name}")),
         })
     }
-    // Opaque guest tokens outside all mappings. Only Message is callable.
+    // Synthetic addresses outside all guest mappings.
+    pub fn callable(self) -> bool {
+        matches!(
+            self,
+            Self::Message
+                | Self::Getenv
+                | Self::Atoi
+                | Self::Description
+                | Self::Format
+                | Self::Handler
+                | Self::RetainAutoreleased
+                | Self::Release
+                | Self::StoreStrong
+        )
+    }
+
     pub fn token(self) -> u64 {
         0x4000_0000 + (self as u64) * 16
     }
@@ -280,6 +304,9 @@ fn bind(image: &mut Image, mut data: &[u8], lazy: bool) -> Result<()> {
             )?;
         }
         image.imports.insert(addr, symbol);
+        if symbol.callable() {
+            image.gates.insert(symbol.token(), symbol);
+        }
         patch(image, addr, symbol.token())?;
         cursor.advance(skip.checked_add(8).ok_or("dyld offset overflow")?)?;
         bound = true;

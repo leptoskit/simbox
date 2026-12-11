@@ -3,6 +3,9 @@ mod chained;
 mod cpu;
 mod dyld;
 mod image;
+mod runtime;
+
+pub use runtime::Environment;
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -68,7 +71,7 @@ impl Image {
                 meta % 8 == 0
                     && self.contains("__objc_data", meta, 40)
                     && (root == Some(&Import::Metaclass)
-                        || (self.purpose == Purpose::List && root == Some(&Import::NSObjectMeta)))
+                        || (self.accepts_sdk_layout() && root == Some(&Import::NSObjectMeta)))
                     && self.imports.get(&(meta + 8)) == Some(&Import::Metaclass),
                 "invalid metaclass",
             )?;
@@ -164,7 +167,7 @@ impl Image {
         require(
             // RO_IS_ARC affects ownership during execution, not the file layout.
             (flags_and_start as u32 == flags
-                || (self.purpose == Purpose::List && flags_and_start as u32 == (flags | 0x80)))
+                || (self.accepts_sdk_layout() && flags_and_start as u32 == (flags | 0x80)))
                 && size_and_reserved >> 32 == 0,
             "unsupported class_ro_t flags or reserved field",
         )?;
@@ -189,7 +192,7 @@ impl Image {
                 && self.word(ptr + 8)? == 0x7c8,
             "expected constant ASCII NSString",
         )?;
-        let text = self.string(self.word(ptr + 16)?, &["__cstring"])?;
+        let text = self.string(self.rebased_pointer(ptr + 16)?, &["__cstring"])?;
         require(
             self.word(ptr + 24)? == text.len() as u64,
             "invalid constant NSString length",
@@ -211,26 +214,37 @@ fn claim_metadata(metadata: &mut Vec<Range<u64>>, range: Range<u64>) -> Result<(
 /// Returns process status 0 (pass), 1 (assertion failure), or 2 (unsupported
 /// execution). Bundle-loading and output errors are returned to the caller.
 pub fn run(bytes: &[u8], max_steps: u64, out: &mut impl Write) -> Result<u8> {
+    run_with_env(bytes, max_steps, &Environment::default(), out)
+}
+
+/// Runs the suite with an explicit, read-only guest environment.
+pub fn run_with_env(
+    bytes: &[u8],
+    max_steps: u64,
+    env: &Environment,
+    out: &mut impl Write,
+) -> Result<u8> {
     let image = Image::load(bytes, Purpose::Execute)?;
     let methods = image.methods()?;
     let total = methods.len();
     let (mut passed, mut failed, mut unsupported) = (0, 0, 0);
     for method in methods {
         let mut diagnostics = Vec::new();
-        let outcome = match cpu::execute(&image, &method, max_steps.min(1024), &mut diagnostics) {
-            Ok(steps) if diagnostics.is_empty() => {
-                passed += 1;
-                format!("PASS {}.{} steps={steps}", method.class, method.name)
-            }
-            Ok(steps) => {
-                failed += 1;
-                format!("FAIL {}.{} steps={steps}", method.class, method.name)
-            }
-            Err(reason) => {
-                unsupported += 1;
-                format!("UNSUPPORTED {}.{}: {reason}", method.class, method.name)
-            }
-        };
+        let outcome =
+            match cpu::execute(&image, &method, max_steps.min(1024), env, &mut diagnostics) {
+                Ok(steps) if diagnostics.is_empty() => {
+                    passed += 1;
+                    format!("PASS {}.{} steps={steps}", method.class, method.name)
+                }
+                Ok(steps) => {
+                    failed += 1;
+                    format!("FAIL {}.{} steps={steps}", method.class, method.name)
+                }
+                Err(reason) => {
+                    unsupported += 1;
+                    format!("UNSUPPORTED {}.{}: {reason}", method.class, method.name)
+                }
+            };
         writeln!(out, "{}", outcome.escape_debug()).map_err(|e| e.to_string())?;
         for line in diagnostics {
             writeln!(out, "  {}", line.escape_debug()).map_err(|e| e.to_string())?;

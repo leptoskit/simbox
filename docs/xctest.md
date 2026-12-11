@@ -1,6 +1,6 @@
 # List and run Objective-C logic tests on Linux
 
-`simbox test Suite.xctest` discovers and executes synchronous Objective-C test methods from a thin ARM64 iOS Simulator bundle. Simbox interprets the test bodies and the linked message-send stub on Linux. The only callable framework method records a failure against the current test.
+`simbox test Suite.xctest` discovers and executes synchronous Objective-C test methods from a thin ARM64 iOS Simulator bundle. Simbox interprets the test bodies and their linked ARM64 stubs on Linux. Guest calls to supported failure interfaces record diagnostics against the current method.
 
 ## Build a test from Objective-C source
 
@@ -40,7 +40,7 @@ ReferenceTests.testInputEquality
 
 These are the two test cases observed on Apple’s simulator. The Linux listing reads direct instance methods of `XCTestCase` subclasses whose selectors start with `test`, take no explicit arguments and return void. Helper and lifecycle methods are omitted. The current profile requires relative method lists, a known metaclass layout and at most 256 instance method records. Class methods, ivars, properties, protocols and indirect subclasses are outside this profile.
 
-In addition to the classic fixture below, listing supports version 0 chained fixups with plain imports, uncompressed symbol names and one chain per 4 KiB or 16 KiB page. It reads aligned `DYLD_CHAINED_PTR_64` and `DYLD_CHAINED_PTR_64_OFFSET` slots, with up to 65,536 fixups. Other pointer formats, tagged targets and nonzero bind addends produce an error. The loader recognizes the SDK’s ARC class flag and the `NSObject` root metaclass. Imported assertion functions remain opaque. [Chained fixup format](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/fixup-chains.h) · [Objective-C metadata layouts](https://github.com/apple-oss-distributions/objc4/blob/main/runtime/objc-runtime-new.h)
+In addition to the classic fixture below, listing supports version 0 chained fixups with plain imports, uncompressed symbol names and one chain per 4 KiB or 16 KiB page. It reads aligned `DYLD_CHAINED_PTR_64` and `DYLD_CHAINED_PTR_64_OFFSET` slots, with up to 65,536 fixups. Other pointer formats, tagged targets and nonzero bind addends produce an error. The loader recognizes the SDK’s ARC class flag and the `NSObject` root metaclass. Listing requires no execution of imported functions. [Chained fixup format](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/fixup-chains.h) · [Objective-C metadata layouts](https://github.com/apple-oss-distributions/objc4/blob/main/runtime/objc-runtime-new.h)
 
 These commands reproduce a stripped, renamed suite using Linux LLVM alone.
 
@@ -79,14 +79,33 @@ The guest supplies the description, file, line and expected flag. A recorded fai
 ## Execution profile
 
 - A flat `.xctest` directory with an XML or binary manifest declaring package type `BNDL` and a single regular executable. The manifest limit is 1 MiB, the executable limit is 4 MiB and the virtual image limit is 8 MiB.
-- A simulator `MH_BUNDLE` linked with classic pointer rebases and flat-namespace binds. The loader applies a slide and eagerly resolves the supported lazy message-send binding. It accepts only the section layout and imports needed for these bundles.
+- A simulator `MH_BUNDLE` linked with classic pointer rebases and flat-namespace binds, or the checked chained layout described above. The loader applies a slide and eagerly resolves the supported lazy message-send binding. It accepts only the section layout and imports needed for these bundles.
 - Direct `XCTestCase` subclasses with relative Objective-C method lists. Each instance method must have a selector starting with `test`, take no explicit arguments and return void. Discovery follows the class list, superclass binding, class metadata, selector references and relative implementation offsets. Discovery rejects lifecycle overrides, extra methods, class methods and ivars before running tests.
 - Each invocation starts at its discovered implementation with a fresh receiver, registers, condition state, 64 KiB stack and failure log. The fixed-up image is immutable during execution. Guest stores go to the private stack. Instruction fetch stays inside the marked text and stub sections.
 - The test ABI extends the freestanding instruction subset with NOP, ADR, W/X literal loads, unsigned-offset X loads, W/X immediate and shifted-register CMP, B.EQ/NE, B, BR, CBNZ W, TBZ/TBNZ, MOV X register and stack pair prologues/epilogues. Only B.EQ and B.NE consume the comparison flag. The public failure selector accepts the test receiver, constant ASCII NSStrings, an unsigned line number and a Boolean.
-- Up to 256 test methods per bundle. Each method has a 250 ms wall-clock deadline and a 1,024-step ceiling. `--max-steps N` can lower the ceiling. A method that encounters an unsupported instruction, message, memory access or execution limit reports `UNSUPPORTED`. Other discovered methods still run. Any unsupported outcome takes exit status 2, including discovery errors.
+- Up to 256 test methods per bundle. Each method has a 250 ms wall-clock deadline and a 1,024-step ceiling including external dispatches. `--max-steps N` can lower the ceiling. A method that encounters an unsupported instruction, message, memory access or execution limit reports `UNSUPPORTED`. Other discovered methods still run. Any unsupported outcome takes exit status 2, including discovery errors.
 
 The runner checks method implementation addresses against `LC_FUNCTION_STARTS` before it reports any results. It limits manifest traversal to 4,096 events, 32 collection levels and 512 KiB of decoded strings and data.
 
-The Xcode reference suite uses Apple's `XCTAssertEqual`. On Apple's iOS 27.1 simulator both tests passed with input 42. With input 41 the equality test failed and the control passed. On Linux, `simbox test ReferenceTests.xctest` exits 2 at `__TEXT,__objc_stubs` before executing a method. Swift XCTest, Apple's assertion macros and private assertion functions, full Foundation objects, async tests, hosted suites, XCUITest and `.xctestrun` orchestration are outside the verified execution profile.
+## Run an Xcode-built integer equality test
+
+The Xcode 27.2 reference suite executes both methods directly on Linux. Pass each guest environment variable explicitly. Each run starts with an empty environment. Keys and values accept up to 1,024 ASCII bytes each, with at most 256 distinct keys and 64 KiB for value storage.
+
+```sh
+simbox test --env SIMBOX_TEST_VALUE=42 ReferenceTests.xctest
+simbox test --env SIMBOX_TEST_VALUE=41 ReferenceTests.xctest
+```
+
+With 42, both methods pass (exit 0). With 41, `testInputEquality` reports 41 versus 42 at `ReferenceTests.m:15`, and `testPassingControl` passes (exit 1). These results match the native iOS 27.1 simulator. The test executable supplies the environment key, expected integer, comparison, failure branch, source location and message. A supported failure path must finish guest cleanup and return with its stack restored.
+
+The chained execution profile models `getenv`, signed 32-bit `atoi`, Objective-C messaging for integer boxing and equality formatting, the exercised XCTest description, format and failure calls, and ARC return-value claims, releases and strong-slot clearing. Two-level bindings check the library identity. An unmodeled GOT binding can remain dormant. A guest load from that binding, a different assertion format, or an unhandled call stops that method with status 2. Apple framework code, exception unwinding, general Foundation formatting, Swift XCTest, async tests, hosted suites, XCUITest and `.xctestrun` orchestration are outside this profile.
+
+The independently authored ARC fixture builds with Linux LLVM. Its equality compares against 17 and uses a different environment key, class and selectors.
+
+```sh
+tests/fixtures/xctest/build.sh target/fixtures/altitude --modern
+PATH='' target/debug/simbox test --env SUMMIT=17 target/fixtures/altitude/Probe.xctest
+PATH='' target/debug/simbox test --env SUMMIT=-11 target/fixtures/altitude/Probe.xctest
+```
 
 The loader and interpreter use original Rust code and published binary interfaces. The fixture declares the public failure method directly. [Mach-O loader and dyld opcodes](https://github.com/apple-oss-distributions/cctools/blob/main/include/mach-o/loader.h) · [Objective-C metadata layouts](https://github.com/apple-oss-distributions/objc4/blob/main/runtime/objc-runtime-new.h) · [XCTest failure method](https://developer.apple.com/documentation/xctest/xctestcase/recordfailure%28withdescription%3Ainfile%3Aatline%3Aexpected%3A%29)

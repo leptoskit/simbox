@@ -24,11 +24,12 @@ fn help_text() -> String {
          Usage: simbox [OPTIONS] <FILE>\n\
          \x20      simbox capture [OPTIONS] --output <PNG> <APP>\n\
          \n\
-         On Unix: simbox test [--list | --max-steps N] <Suite.xctest>\n{}
+         On Unix: simbox test [--list | [--max-steps N] [--env KEY=VALUE]...] <Suite.xctest>\n{}
          \n\
          Options:\n\
          \x20 -t, --trace          print each executed instruction\n\
          \x20     --list           list test methods without executing them (test only)\n\
+         \x20     --env KEY=VALUE    supply a guest environment entry (test only)\n\
          \x20     --max-steps <N>  instruction budget (default {})\n\
          \x20 -h, --help           print this help\n\
          \n\
@@ -46,6 +47,8 @@ fn help_text() -> String {
 struct Cli {
     #[cfg(unix)]
     list: bool,
+    #[cfg(unix)]
+    env: simbox::xctest::Environment,
     path: PathBuf,
     trace: bool,
     max_steps: u64,
@@ -88,12 +91,24 @@ fn parse_args(
     mut args: impl Iterator<Item = std::ffi::OsString>,
     test: bool,
 ) -> Result<Option<Cli>, String> {
+    #[cfg(unix)]
+    let mut env = simbox::xctest::Environment::default();
     let mut list = false;
     let mut trace = false;
     let mut max_steps = None;
     let mut path = None;
 
     while let Some(arg) = args.next() {
+        #[cfg(unix)]
+        if test && arg == "--env" {
+            let entry = args.next().ok_or("--env requires KEY=VALUE")?;
+            let (key, value) = entry
+                .to_str()
+                .and_then(|s| s.split_once('='))
+                .ok_or("--env requires KEY=VALUE")?;
+            env.insert(key, value)?;
+            continue;
+        }
         if test && arg == "--list" {
             list = true;
         } else if arg == "--trace" || arg == "-t" {
@@ -135,7 +150,13 @@ fn parse_args(
     if list && (trace || max_steps.is_some()) {
         return Err("--list cannot be combined with execution options".into());
     }
+    #[cfg(unix)]
+    if list && !env.is_empty() {
+        return Err("--list cannot be combined with execution options".into());
+    }
     Ok(Some(Cli {
+        #[cfg(unix)]
+        env,
         #[cfg(unix)]
         list,
         path,
@@ -206,5 +227,10 @@ fn run_tests(cli: Cli) -> Result<u8, String> {
         simbox::xctest::list(&image, &mut std::io::stdout().lock())?;
         return Ok(0);
     }
-    simbox::xctest::run(&image, cli.max_steps, &mut std::io::stdout().lock())
+    simbox::xctest::run_with_env(
+        &image,
+        cli.max_steps,
+        &cli.env,
+        &mut std::io::stdout().lock(),
+    )
 }

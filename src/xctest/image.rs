@@ -24,6 +24,8 @@ pub(super) struct Section {
 
 pub(super) struct Image {
     pub purpose: Purpose,
+    pub chained: bool,
+    pub gates: BTreeMap<u64, dyld::Import>,
     pub bytes: Vec<u8>,
     pub segments: Vec<Segment>, // dyld opcodes index load-command order
     pub sections: BTreeMap<String, Section>,
@@ -50,6 +52,8 @@ impl Image {
         let mut rest = &bytes[32..end as usize];
         let mut image = Self {
             purpose,
+            chained: false,
+            gates: BTreeMap::new(),
             bytes: bytes.to_vec(),
             sections: BTreeMap::new(),
             segments: Vec::new(),
@@ -57,6 +61,8 @@ impl Image {
             rebases: BTreeSet::new(),
             function_starts: Vec::new(),
         };
+        let mut segments = Vec::new();
+        let mut modern_command = None;
         let mut simulator = false;
         let mut fixups = None;
         let mut libraries = Vec::new();
@@ -72,7 +78,10 @@ impl Image {
             )?;
             let cmd = &rest[..size];
             match kind {
-                0x19 => image.segment(cmd, end)?,
+                0x19 => {
+                    require(segments.len() < 4, "too many segments")?;
+                    segments.push(cmd);
+                }
                 0x32 => {
                     require(!simulator, "duplicate platform")?;
                     check_platform(kind, cmd)
@@ -86,23 +95,25 @@ impl Image {
                         "invalid LC_DYLD_INFO_ONLY",
                     )?;
                 }
-                0x8000_0034 if purpose == Purpose::List => {
+                0x8000_0034 => {
                     require(
                         size == 16 && fixups.replace(cmd).is_none(),
                         "invalid or conflicting LC_DYLD_CHAINED_FIXUPS",
                     )?;
                 }
-                0x8000_0034 => return Err("chained fixups require test --list".into()),
                 // Inspect only the declared dependency names. Never open them.
-                0xc if purpose == Purpose::List && size >= 24 => {
+                0xc if size >= 24 => {
+                    modern_command = Some(kind);
                     libraries.push(command_string(cmd, 24)?);
                 }
-                0x8000_001c if purpose == Purpose::List && size >= 16 => {
+                0x8000_001c if size >= 16 => {
+                    modern_command = Some(kind);
                     command_string(cmd, 12)?;
                 }
-                0x2a if purpose == Purpose::List && size == 16 => (),
+                0x2a if size == 16 => modern_command = Some(kind),
                 // Exports and signature data are opaque to metadata discovery.
-                0x8000_0033 | 0x1d if purpose == Purpose::List && size == 16 => {
+                0x8000_0033 | 0x1d if size == 16 => {
+                    modern_command = Some(kind);
                     opaque_ranges.push(cmd);
                 }
                 // Symbol/debug tables don't participate in discovery or execution.
@@ -124,10 +135,19 @@ impl Image {
             rest.is_empty() && simulator,
             "expected complete iOS Simulator load commands",
         )?;
+        let fixups = fixups.ok_or("missing dyld fixups")?;
+        image.chained = read_u32(fixups, 0) == 0x8000_0034;
+        if !image.accepts_sdk_layout() {
+            if let Some(kind) = modern_command {
+                return Err(format!("unsupported load command {kind:#x}"));
+            }
+        }
+        for cmd in segments {
+            image.segment(cmd, end)?;
+        }
         let starts =
             image.linkedit_range(function_starts.ok_or("missing LC_FUNCTION_STARTS")?, 8)?;
-        let fixups = fixups.ok_or("missing dyld fixups")?;
-        if read_u32(fixups, 0) == 0x8000_0034 {
+        if image.chained {
             let range = image.linkedit_range(fixups, 8)?;
             require(
                 !overlaps(&range, &starts),
@@ -146,6 +166,10 @@ impl Image {
         }
         image.function_starts = image.load_function_starts(&bytes[starts])?;
         Ok(image)
+    }
+
+    pub fn accepts_sdk_layout(&self) -> bool {
+        self.chained || self.purpose == Purpose::List
     }
 
     fn load_function_starts(&self, data: &[u8]) -> Result<Vec<u64>> {
@@ -247,10 +271,8 @@ impl Image {
             // Section types matter even for familiar names: zero-fill and initializer
             // sections, for example, have different loading semantics.
             let (segment, section_type) = match key.as_str() {
-                "__objc_stubs" | "__gcc_except_tab" if self.purpose == Purpose::List => {
-                    ("__TEXT", 0)
-                }
-                "__objc_classrefs" if self.purpose == Purpose::List => ("__DATA", 0),
+                "__objc_stubs" | "__gcc_except_tab" if self.accepts_sdk_layout() => ("__TEXT", 0),
+                "__objc_classrefs" if self.accepts_sdk_layout() => ("__DATA", 0),
                 "__text" | "__stub_helper" => ("__TEXT", 0),
                 "__stubs" => ("__TEXT", 8),
                 "__cstring" | "__objc_methname" | "__objc_classname" | "__objc_methtype" => {
@@ -268,7 +290,10 @@ impl Image {
                 name == segment && flags & 0xff == section_type,
                 "invalid section type or segment",
             )?;
-            if matches!(key.as_str(), "__text" | "__stubs" | "__stub_helper") {
+            if matches!(
+                key.as_str(),
+                "__text" | "__stubs" | "__stub_helper" | "__objc_stubs"
+            ) {
                 require(
                     addr % 4 == 0 && len % 4 == 0 && flags & 0x8000_0400 != 0,
                     "invalid instruction section",
@@ -315,6 +340,21 @@ impl Image {
     pub fn read<const N: usize>(&self, addr: u64) -> Option<&[u8; N]> {
         let off = self.offset(addr, N)?;
         self.bytes[off..off + N].try_into().ok()
+    }
+
+    // Opaque bindings may occur on dormant unwind paths. Their values have
+    // no guest semantics, including for partial or unaligned loads.
+    pub fn guest_read<const N: usize>(&self, addr: u64) -> Option<&[u8; N]> {
+        let bytes = self.read(addr)?;
+        if self.chained
+            && self
+                .imports
+                .range(addr.saturating_sub(7)..addr + N as u64)
+                .any(|(_, import)| *import == dyld::Import::Opaque)
+        {
+            return None;
+        }
+        Some(bytes)
     }
 
     pub fn word(&self, addr: u64) -> Result<u64> {
