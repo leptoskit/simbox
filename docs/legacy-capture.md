@@ -6,6 +6,17 @@ display for each run, with a per-run X authority cookie and TCP disabled.
 It finds a visible window using the touchHLE process ID and expected dimensions,
 sends mouse input in window coordinates, and captures the window to a PNG.
 
+## Signal screenshots
+
+These captures show the same guest app before and after a tap at `160,232`.
+An outside tap left each initial frame unchanged. A second tap on the button
+restored the original frame on both screen sizes.
+
+| Portrait window | Before input | After tapping the button |
+| --- | --- | --- |
+| Phone, 320 × 480 | ![Blue phone screen with Turn signal on](https://github.com/user-attachments/assets/7393f1d1-c2cb-4e94-a673-e3645b9692c2) | ![Green phone screen with Turn signal off](https://github.com/user-attachments/assets/b7233b66-442d-4360-99c9-59dcec76f3f8) |
+| Tablet, 768 × 1024 | ![Blue tablet screen with Turn signal on](https://github.com/user-attachments/assets/23d8e305-a737-4a64-b714-aa7f0e7c7ceb) | ![Green tablet screen with Turn signal off](https://github.com/user-attachments/assets/80ad9cfc-e376-4c2f-9ca9-f83e24b842a6) |
+
 ## Requirements
 
 - A Linux touchHLE build with the
