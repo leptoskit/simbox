@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 This changelog is managed by [monochange](https://github.com/monochange/monochange).
 
+## [0.1.4](https://github.com/leptoskit/simbox/releases/tag/v0.1.4) (2026-12-11)
+
+### Features
+
+- **Build Objective-C test bundles from source on Linux.** Use `simbox build-test Source.m --output Suite.xctest` with Clang and Mach-O LLD to build tests without an Apple SDK. The embedded header supports scalar `XCTAssertEqual`, `XCTAssertTrue`, and `XCTAssertFalse` checks.
+  _Owner:_ Ifiok Jr. · _Introduced in:_ [7a9fdaa](https://github.com/leptoskit/simbox/commit/7a9fdaa9901fdecaf40afd9aee8d69ab20826580)
+- **List Objective-C test methods on Linux.** Use `simbox test --list Suite.xctest` to print test names from supported ARM64 Simulator bundles without executing guest code. Listing supports classic dyld metadata and the 64-bit chained fixups used by the Xcode 27.2 reference suite.
+  _Owner:_ Ifiok Jr. · _Introduced in:_ [e5c6c96](https://github.com/leptoskit/simbox/commit/e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa)
+
 ## [0.1.3](https://github.com/leptoskit/simbox/releases/tag/v0.1.3) (2026-12-11)
 
 ### Features

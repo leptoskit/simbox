@@ -1,0 +1,221 @@
+{
+  "schema_version": "0.11",
+  "kind": "monochange.releaseRecord",
+  "created_at": "2026-12-11T08:37:20Z",
+  "command": "prepare",
+  "version": "0.1.4",
+  "versions": {
+    "simbox": "0.1.4"
+  },
+  "release_targets": [
+    {
+      "id": "simbox",
+      "kind": "package",
+      "version": "0.1.4",
+      "version_format": "primary",
+      "tag": true,
+      "release": true,
+      "tag_name": "v0.1.4",
+      "rendered_title": "v0.1.4 (2026-12-11)",
+      "rendered_changelog_title": "[0.1.4](https://github.com/leptoskit/simbox/releases/tag/v0.1.4) (2026-12-11)",
+      "members": [
+        "simbox"
+      ]
+    }
+  ],
+  "released_packages": [
+    "simbox"
+  ],
+  "changed_files": [
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml"
+  ],
+  "package_publications": [],
+  "updated_changelogs": [
+    "CHANGELOG.md"
+  ],
+  "deleted_changesets": [
+    ".changeset/linux-xctest-source.md",
+    ".changeset/list-xctest-methods.md"
+  ],
+  "changesets": [
+    {
+      "path": ".changeset/linux-xctest-source.md",
+      "summary": "Build Objective-C test bundles from source on Linux",
+      "details": "Use `simbox build-test Source.m --output Suite.xctest` with Clang and Mach-O LLD to build tests without an Apple SDK. The embedded header supports scalar `XCTAssertEqual`, `XCTAssertTrue`, and `XCTAssertFalse` checks.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "minor",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "minor"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": null,
+            "display_name": "Ifiok Jr.",
+            "url": null,
+            "source": "commit_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "7a9fdaa9901fdecaf40afd9aee8d69ab20826580",
+            "short_sha": "7a9fdaa",
+            "url": "https://github.com/leptoskit/simbox/commit/7a9fdaa9901fdecaf40afd9aee8d69ab20826580",
+            "authored_at": "2026-12-11T08:31:47Z",
+            "committed_at": "2026-12-11T08:31:47Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": null
+        },
+        "last_updated": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": null,
+            "display_name": "Ifiok Jr.",
+            "url": null,
+            "source": "commit_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "7a9fdaa9901fdecaf40afd9aee8d69ab20826580",
+            "short_sha": "7a9fdaa",
+            "url": "https://github.com/leptoskit/simbox/commit/7a9fdaa9901fdecaf40afd9aee8d69ab20826580",
+            "authored_at": "2026-12-11T08:31:47Z",
+            "committed_at": "2026-12-11T08:31:47Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": null
+        },
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/list-xctest-methods.md",
+      "summary": "List Objective-C test methods on Linux",
+      "details": "Use `simbox test --list Suite.xctest` to print test names from supported ARM64 Simulator bundles without executing guest code. Listing supports classic dyld metadata and the 64-bit chained fixups used by the Xcode 27.2 reference suite.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "minor",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "minor"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": null,
+            "display_name": "Ifiok Jr.",
+            "url": null,
+            "source": "commit_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa",
+            "short_sha": "e5c6c96",
+            "url": "https://github.com/leptoskit/simbox/commit/e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa",
+            "authored_at": "2026-12-11T08:36:35Z",
+            "committed_at": "2026-12-11T08:36:35Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": null
+        },
+        "last_updated": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": null,
+            "display_name": "Ifiok Jr.",
+            "url": null,
+            "source": "commit_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa",
+            "short_sha": "e5c6c96",
+            "url": "https://github.com/leptoskit/simbox/commit/e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa",
+            "authored_at": "2026-12-11T08:36:35Z",
+            "committed_at": "2026-12-11T08:36:35Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": null
+        },
+        "related_issues": []
+      }
+    }
+  ],
+  "changelogs": [
+    {
+      "owner_id": "simbox",
+      "owner_kind": "package",
+      "output": "default",
+      "stream": "default",
+      "path": "CHANGELOG.md",
+      "format": "monochange",
+      "notes": {
+        "title": "[0.1.4](https://github.com/leptoskit/simbox/releases/tag/v0.1.4) (2026-12-11)",
+        "summary": [],
+        "sections": [
+          {
+            "title": "Features",
+            "collapsed": false,
+            "entries": [
+              "- **Build Objective-C test bundles from source on Linux.** Use `simbox build-test Source.m --output Suite.xctest` with Clang and Mach-O LLD to build tests without an Apple SDK. The embedded header supports scalar `XCTAssertEqual`, `XCTAssertTrue`, and `XCTAssertFalse` checks.\n  _Owner:_ Ifiok Jr. · _Introduced in:_ [7a9fdaa](https://github.com/leptoskit/simbox/commit/7a9fdaa9901fdecaf40afd9aee8d69ab20826580)",
+              "- **List Objective-C test methods on Linux.** Use `simbox test --list Suite.xctest` to print test names from supported ARM64 Simulator bundles without executing guest code. Listing supports classic dyld metadata and the 64-bit chained fixups used by the Xcode 27.2 reference suite.\n  _Owner:_ Ifiok Jr. · _Introduced in:_ [e5c6c96](https://github.com/leptoskit/simbox/commit/e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa)"
+            ]
+          }
+        ]
+      },
+      "rendered": "## [0.1.4](https://github.com/leptoskit/simbox/releases/tag/v0.1.4) (2026-12-11)\n\n### Features\n\n- **Build Objective-C test bundles from source on Linux.** Use `simbox build-test Source.m --output Suite.xctest` with Clang and Mach-O LLD to build tests without an Apple SDK. The embedded header supports scalar `XCTAssertEqual`, `XCTAssertTrue`, and `XCTAssertFalse` checks.\n  _Owner:_ Ifiok Jr. · _Introduced in:_ [7a9fdaa](https://github.com/leptoskit/simbox/commit/7a9fdaa9901fdecaf40afd9aee8d69ab20826580)\n- **List Objective-C test methods on Linux.** Use `simbox test --list Suite.xctest` to print test names from supported ARM64 Simulator bundles without executing guest code. Listing supports classic dyld metadata and the 64-bit chained fixups used by the Xcode 27.2 reference suite.\n  _Owner:_ Ifiok Jr. · _Introduced in:_ [e5c6c96](https://github.com/leptoskit/simbox/commit/e5c6c9668a1d97669694ee8d26d2e64ac18b9eaa)"
+    }
+  ],
+  "provider": {
+    "kind": "github",
+    "owner": "leptoskit",
+    "repo": "simbox",
+    "host": null
+  }
+}

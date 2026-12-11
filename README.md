@@ -14,7 +14,7 @@ ships standalone musl binaries for x86-64 (`x86_64`) and ARM64 (`aarch64`).
 Run this in an empty directory, using the tag from the release you want.
 
 ```sh
-version=v0.1.3
+version=v0.1.4
 archive="simbox-$version-$(uname -m)-unknown-linux-musl.tar.gz"
 base="https://github.com/leptoskit/simbox/releases/download/$version"
 
@@ -79,8 +79,17 @@ Starting with v0.1.3, `simbox test Suite.xctest` runs a narrow profile of
 synchronous Objective-C logic tests in flat ARM64
 iOS Simulator bundles and reports each method with guest-provided assertion
 diagnostics.
-With Linux Clang and Mach-O LLD installed, the current source can also compile a
-test file with `simbox build-test ReadingTests.m --output Suite.xctest`.
+Starting with v0.1.4, `simbox build-test` builds these bundles on Linux with
+Clang and Mach-O LLD, and `simbox test --list` lists methods in supported
+bundles without executing them. Run these commands from the repository root
+with `simbox` on your `PATH`.
+
+```sh
+simbox build-test examples/ReadingTests.m --output build/Seven.xctest
+simbox test --list build/Seven.xctest
+simbox test build/Seven.xctest
+```
+
 [Build and run the example and see the supported assertions](docs/xctest.md)
 
 ## Supported freestanding subset
