@@ -49,3 +49,4 @@ jobs:
           make -C providers/arm64-ui OUTPUT="$work/simbox-arm64-ui"
           examples/signal-board/build.sh "$work/SignalBoard"
           PATH="$PWD/target/debug:$work:$PATH" examples/signal-board/replay.sh "$work/SignalBoard" "$work/replay"
+          PATH="$PWD/target/debug:$work:$PATH" bash tests/fixtures/arm64-ui/regression.sh "$work/regression"
