@@ -1,0 +1,139 @@
+{
+  "schema_version": "0.11",
+  "kind": "monochange.releaseRecord",
+  "created_at": "2026-12-11T07:22:59Z",
+  "command": "prepare",
+  "version": "0.1.1",
+  "versions": {
+    "simbox": "0.1.1"
+  },
+  "release_targets": [
+    {
+      "id": "simbox",
+      "kind": "package",
+      "version": "0.1.1",
+      "version_format": "primary",
+      "tag": true,
+      "release": true,
+      "tag_name": "v0.1.1",
+      "rendered_title": "v0.1.1 (2026-12-11)",
+      "rendered_changelog_title": "[0.1.1](https://github.com/leptoskit/simbox/releases/tag/v0.1.1) (2026-12-11)",
+      "members": [
+        "simbox"
+      ]
+    }
+  ],
+  "released_packages": [
+    "simbox"
+  ],
+  "changed_files": [
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml"
+  ],
+  "package_publications": [],
+  "updated_changelogs": [
+    "CHANGELOG.md"
+  ],
+  "deleted_changesets": [
+    ".changeset/1796973668-simbox.md",
+    ".changeset/linux-binaries.md"
+  ],
+  "changesets": [
+    {
+      "path": ".changeset/1796973668-simbox.md",
+      "summary": "Execute compiled ARM64 calls and stack transfers on Linux",
+      "details": "Cross-link freestanding C for the iOS simulator target with LLVM. The interpreter now runs conditional branches, calls, returns, and loads and stores on a private guest stack.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "minor",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "minor"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/linux-binaries.md",
+      "summary": "Ship standalone Linux binaries",
+      "details": "Download prebuilt Simbox executables for Linux x86_64 and aarch64 from GitHub Releases. Check the archive against the accompanying SHA-256 manifest before extracting it.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "patch"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    }
+  ],
+  "changelogs": [
+    {
+      "owner_id": "simbox",
+      "owner_kind": "package",
+      "output": "default",
+      "stream": "default",
+      "path": "CHANGELOG.md",
+      "format": "monochange",
+      "notes": {
+        "title": "[0.1.1](https://github.com/leptoskit/simbox/releases/tag/v0.1.1) (2026-12-11)",
+        "summary": [],
+        "sections": [
+          {
+            "title": "Features",
+            "collapsed": false,
+            "entries": [
+              "- **Execute compiled ARM64 calls and stack transfers on Linux.** Cross-link freestanding C for the iOS simulator target with LLVM. The interpreter now runs conditional branches, calls, returns, and loads and stores on a private guest stack."
+            ]
+          },
+          {
+            "title": "Fixes",
+            "collapsed": false,
+            "entries": [
+              "- **Ship standalone Linux binaries.** Download prebuilt Simbox executables for Linux x86_64 and aarch64 from GitHub Releases. Check the archive against the accompanying SHA-256 manifest before extracting it."
+            ]
+          }
+        ]
+      },
+      "rendered": "## [0.1.1](https://github.com/leptoskit/simbox/releases/tag/v0.1.1) (2026-12-11)\n\n### Features\n\n- **Execute compiled ARM64 calls and stack transfers on Linux.** Cross-link freestanding C for the iOS simulator target with LLVM. The interpreter now runs conditional branches, calls, returns, and loads and stores on a private guest stack.\n\n### Fixes\n\n- **Ship standalone Linux binaries.** Download prebuilt Simbox executables for Linux x86_64 and aarch64 from GitHub Releases. Check the archive against the accompanying SHA-256 manifest before extracting it."
+    }
+  ],
+  "provider": {
+    "kind": "github",
+    "owner": "leptoskit",
+    "repo": "simbox",
+    "host": null
+  }
+}
