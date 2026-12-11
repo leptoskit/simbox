@@ -1,0 +1,263 @@
+{
+  "schema_version": "0.11",
+  "kind": "monochange.releaseRecord",
+  "created_at": "2026-12-11T07:52:26Z",
+  "command": "prepare",
+  "version": "0.1.2",
+  "versions": {
+    "simbox": "0.1.2"
+  },
+  "release_targets": [
+    {
+      "id": "simbox",
+      "kind": "package",
+      "version": "0.1.2",
+      "version_format": "primary",
+      "tag": true,
+      "release": true,
+      "tag_name": "v0.1.2",
+      "rendered_title": "v0.1.2 (2026-12-11)",
+      "rendered_changelog_title": "[0.1.2](https://github.com/leptoskit/simbox/releases/tag/v0.1.2) (2026-12-11)",
+      "members": [
+        "simbox"
+      ]
+    }
+  ],
+  "released_packages": [
+    "simbox"
+  ],
+  "changed_files": [
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml"
+  ],
+  "package_publications": [],
+  "updated_changelogs": [
+    "CHANGELOG.md"
+  ],
+  "deleted_changesets": [
+    ".changeset/1796973978-simbox.md",
+    ".changeset/arm64-guest-constants.md",
+    ".changeset/ios-simulator-bundles.md",
+    ".changeset/legacy-ui-capture.md",
+    ".changeset/linux-release-notices.md",
+    ".changeset/release-draft-response.md"
+  ],
+  "changesets": [
+    {
+      "path": ".changeset/1796973978-simbox.md",
+      "summary": "Reduce execution time in the untraced ARM64 interpreter",
+      "details": "Select tracing once per run and inline the common instruction decoder. Traced and untraced guests retain one interpreter and the same execution budget.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "patch"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/arm64-guest-constants.md",
+      "summary": "Read linked ARM64 global data",
+      "details": "Execute freestanding ARM64 guest code that uses `ADRP` and a 32-bit load to read\nfile-backed data. Guest image reads respect segment bounds and permissions.\nStores remain limited to the guest stack.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "minor",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "minor"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/ios-simulator-bundles.md",
+      "summary": "Launch freestanding ARM64 code from iOS Simulator bundles",
+      "details": "Pass a flat .app directory to simbox to run its declared executable with the existing instruction budget. Bundle mode reads XML and binary property lists and requires the iOS Simulator Mach-O platform.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "minor",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "minor"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/legacy-ui-capture.md",
+      "summary": "Capture legacy iOS app windows on Linux",
+      "details": "Use a separately installed touchHLE runtime to capture 320×480 iPhone or\n768×1024 iPad windows to a PNG, with optional taps in window coordinates.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "minor",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "minor"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/linux-release-notices.md",
+      "summary": "Include third-party notices in Linux downloads",
+      "details": "Ship the original dependency and runtime license and copyright notices with both static Linux downloads.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "patch"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/release-draft-response.md",
+      "summary": "Publish Linux binaries when a new draft takes time to appear",
+      "details": "Upload verified release assets using the draft ID returned by GitHub so the first publish attempt can continue while the release list is stale.",
+      "targets": [
+        {
+          "id": "simbox",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "patch"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": null,
+        "last_updated": null,
+        "related_issues": []
+      }
+    }
+  ],
+  "changelogs": [
+    {
+      "owner_id": "simbox",
+      "owner_kind": "package",
+      "output": "default",
+      "stream": "default",
+      "path": "CHANGELOG.md",
+      "format": "monochange",
+      "notes": {
+        "title": "[0.1.2](https://github.com/leptoskit/simbox/releases/tag/v0.1.2) (2026-12-11)",
+        "summary": [],
+        "sections": [
+          {
+            "title": "Features",
+            "collapsed": false,
+            "entries": [
+              "#### Read linked ARM64 global data\n\nExecute freestanding ARM64 guest code that uses `ADRP` and a 32-bit load to read\nfile-backed data. Guest image reads respect segment bounds and permissions.\nStores remain limited to the guest stack.",
+              "- **Launch freestanding ARM64 code from iOS Simulator bundles.** Pass a flat .app directory to simbox to run its declared executable with the existing instruction budget. Bundle mode reads XML and binary property lists and requires the iOS Simulator Mach-O platform.",
+              "#### Capture legacy iOS app windows on Linux\n\nUse a separately installed touchHLE runtime to capture 320×480 iPhone or\n768×1024 iPad windows to a PNG, with optional taps in window coordinates."
+            ]
+          },
+          {
+            "title": "Fixes",
+            "collapsed": false,
+            "entries": [
+              "- **Reduce execution time in the untraced ARM64 interpreter.** Select tracing once per run and inline the common instruction decoder. Traced and untraced guests retain one interpreter and the same execution budget.",
+              "- **Include third-party notices in Linux downloads.** Ship the original dependency and runtime license and copyright notices with both static Linux downloads.",
+              "- **Publish Linux binaries when a new draft takes time to appear.** Upload verified release assets using the draft ID returned by GitHub so the first publish attempt can continue while the release list is stale."
+            ]
+          }
+        ]
+      },
+      "rendered": "## [0.1.2](https://github.com/leptoskit/simbox/releases/tag/v0.1.2) (2026-12-11)\n\n### Features\n\n#### Read linked ARM64 global data\n\nExecute freestanding ARM64 guest code that uses `ADRP` and a 32-bit load to read\nfile-backed data. Guest image reads respect segment bounds and permissions.\nStores remain limited to the guest stack.\n\n- **Launch freestanding ARM64 code from iOS Simulator bundles.** Pass a flat .app directory to simbox to run its declared executable with the existing instruction budget. Bundle mode reads XML and binary property lists and requires the iOS Simulator Mach-O platform.\n#### Capture legacy iOS app windows on Linux\n\nUse a separately installed touchHLE runtime to capture 320×480 iPhone or\n768×1024 iPad windows to a PNG, with optional taps in window coordinates.\n\n### Fixes\n\n- **Reduce execution time in the untraced ARM64 interpreter.** Select tracing once per run and inline the common instruction decoder. Traced and untraced guests retain one interpreter and the same execution budget.\n- **Include third-party notices in Linux downloads.** Ship the original dependency and runtime license and copyright notices with both static Linux downloads.\n- **Publish Linux binaries when a new draft takes time to appear.** Upload verified release assets using the draft ID returned by GitHub so the first publish attempt can continue while the release list is stale."
+    }
+  ],
+  "provider": {
+    "kind": "github",
+    "owner": "leptoskit",
+    "repo": "simbox",
+    "host": null
+  }
+}
