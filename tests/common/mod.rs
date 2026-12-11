@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 
+use std::io;
 use std::ops::Range;
+use std::path::Path;
+use std::process::Command;
 
 pub const HEADER_SIZE: usize = 32;
 pub const ENTRY_OFFSET: usize = 0x100;
@@ -24,6 +27,51 @@ const TEXT_VMADDR: u64 = 0x1_0000_0000;
 pub const MOVZ_W0_5: u32 = 0x5280_00a0;
 pub const ADD_W0_37: u32 = 0x1100_9400;
 pub const RET: u32 = 0xd65f_03c0;
+
+pub fn llvm_available() -> bool {
+    // Nix sandboxes without LLVM still run the synthetic tests.
+    for tool in ["clang", "ld64.lld"] {
+        match Command::new(tool).arg("--version").output() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skipping compiled C fixture: {tool} is unavailable");
+                return false;
+            }
+            result => assert!(result.unwrap().status.success(), "{tool} --version failed"),
+        }
+    }
+    true
+}
+
+pub fn link_stack_call(binary: &Path, input: u32, simulator: bool) {
+    let (target, platform) = if simulator {
+        ("arm64-apple-ios14.0-simulator", "ios-simulator")
+    } else {
+        ("arm64-apple-ios14.0", "ios")
+    };
+    let output = Command::new("clang")
+        .env_remove("SDKROOT")
+        .arg(format!("--target={target}"))
+        .args([
+            "-O1",
+            "-fomit-frame-pointer",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-nostdlib",
+            "-fuse-ld=lld",
+            "-Wl,-e,_guest_entry",
+        ])
+        .arg(format!("-Wl,-platform_version,{platform},14.0,14.0"))
+        .arg(format!("-DINPUT={input}"))
+        .args(["tests/fixtures/stack_call.c", "-o"])
+        .arg(binary)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{binary:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 
 pub struct Image {
     pub bytes: Vec<u8>,

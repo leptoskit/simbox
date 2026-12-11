@@ -27,3 +27,4 @@ pub use interpreter::Execution;
 pub use interpreter::RunOptions;
 pub use interpreter::Step;
 pub use macho::Program;
+pub use macho::SimulatorTargetError;

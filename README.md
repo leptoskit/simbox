@@ -9,9 +9,8 @@ Guest bytes are only read as little-endian instruction words. Nothing is mapped
 executable and no guest instruction runs on the host. No Apple software, VM, or
 code signing is involved.
 
-This is not an iOS or macOS app runner, not a full AArch64 emulator, and not a
-performance project. It does not claim app compatibility, speedups, feature
-parity with any other runtime, or Nixpkgs acceptance.
+Execution is limited to the freestanding guest code and AArch64 instructions
+described below.
 
 See the [native Linux runtime scope](docs/native-runtime.md) for the milestone
 and the evidence required for later capabilities.
@@ -73,6 +72,21 @@ The CLI prints the guest result from register `x0` on stdout. The shell sees
 exit status `0` for successful execution or `--help`, `1` for an input or
 execution failure, and `2` for invalid command-line arguments. The example
 prints `x0 = 42` and exits with status `0`.
+
+### iOS Simulator bundles
+
+Run `simbox --trace ./Guest.app` to launch a flat iOS Simulator bundle on
+Linux. Simbox reads `CFBundleExecutable` from the root `Info.plist` (XML or
+binary). Both the plist and the named executable must be regular files in the
+bundle root. The executable must be a thin ARM64 Mach-O with an iOS Simulator
+`LC_BUILD_VERSION` platform. Device builds, other platforms, and executables
+without a simulator declaration are rejected in bundle mode. Raw Mach-O files
+can still be passed directly without a platform check.
+
+Bundle mode launches the same freestanding guest code as raw Mach-O mode.
+Dynamic libraries, UIKit, and XCTest are outside the runtime's scope. The SDK-free
+acceptance test assembles a bundle around the LLVM-linked
+[freestanding C fixture](tests/fixtures/stack_call.c).
 
 ## Library
 
@@ -137,8 +151,7 @@ tools to run successfully before invoking the test suite.
 - No host memory mapping or host execution of guest bytes.
 - Only the instruction subset above; other valid arm64 instructions are
   rejected, including PAC and pointer-authentication forms.
-- No app, simulator, firmware, or full-ISA support, and no measured performance
-  results.
+- Firmware and the full AArch64 ISA are outside the runtime's scope.
 - Error handling is strict by design; unusual but valid Mach-O layouts outside
   the supported shape are rejected rather than guessed at.
 

@@ -2,9 +2,11 @@
   stdenv,
   cargo,
   rustc,
+  rustPlatform,
   clippy,
   rustfmt,
   src,
+  cargoDeps,
 }:
 
 {
@@ -33,19 +35,19 @@
 
   clippy = stdenv.mkDerivation {
     name = "simbox-clippy";
-    inherit src;
+    inherit src cargoDeps;
 
     nativeBuildInputs = [
       cargo
       rustc
       clippy
+      rustPlatform.cargoSetupHook
     ];
 
     buildPhase = ''
       runHook preBuild
       export CARGO_HOME="$TMPDIR/cargo-home"
-      export CARGO_NET_OFFLINE=true
-      cargo clippy --all-targets -- -D warnings
+      cargo clippy --frozen --all-targets -- -D warnings
       runHook postBuild
     '';
 
