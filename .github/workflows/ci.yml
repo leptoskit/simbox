@@ -39,3 +39,13 @@ jobs:
           clang --version
           ld64.lld --version
           cargo test --all-targets
+
+      - name: Replay the optional ARM64 UI provider
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libunicorn-dev libcairo2-dev fonts-dejavu-core jq
+          work=$(mktemp -d "$RUNNER_TEMP/simbox-arm64-ui.XXXXXX")
+          cargo build --locked
+          make -C providers/arm64-ui OUTPUT="$work/simbox-arm64-ui"
+          examples/signal-board/build.sh "$work/SignalBoard"
+          PATH="$PWD/target/debug:$work:$PATH" examples/signal-board/replay.sh "$work/SignalBoard" "$work/replay"
