@@ -100,7 +100,9 @@ With 42, both methods pass (exit 0). With 41, `testInputEquality` reports 41 ver
 
 The chained execution profile models `getenv`, signed 32-bit `atoi`, Objective-C messaging for integer boxing and equality formatting, the exercised XCTest description, format and failure calls, and ARC return-value claims, releases and strong-slot clearing. Two-level bindings check the library identity. An unmodeled GOT binding can remain dormant. A guest load from that binding, a different assertion format, or an unhandled call stops that method with status 2. Apple framework code, exception unwinding, general Foundation formatting, Swift XCTest, async tests, hosted suites, XCUITest and `.xctestrun` orchestration are outside this profile.
 
-The independently authored ARC fixture builds with Linux LLVM. Its equality compares against 17 and uses a different environment key, class and selectors.
+The independently authored ARC fixture uses Linux Clang at `-O0` and calls `objc_msgSend` directly. Its equality compares against 17 and uses a different environment key, class and selectors. The Xcode-built reference also exercises selector-specific stubs and two-level library bindings. Optimized builds can emit additional ARM64 instructions, including word-register pair stores. An unimplemented instruction returns status 2.
+
+The model accepts a single ownership claim per temporary object. A repeated claim returns status 2. Guest `getenv` stops at the first equals sign in its argument, matching Darwin's variable-name lookup. [Darwin libc implementation](https://github.com/apple-oss-distributions/Libc/blob/main/stdlib/FreeBSD/getenv.c#L43-L73)
 
 ```sh
 tests/fixtures/xctest/build.sh target/fixtures/altitude --modern

@@ -19,7 +19,7 @@ extern void _XCTFailureHandler(id, _Bool, const char *, unsigned long, id, id);
 @end
 @implementation AltitudeTests
 - (void)testSummit {
-    const char *raw = getenv("SUMMIT");
+    const char *raw = getenv("SUMMIT=");
     int altitude = raw ? atoi(raw) : 17;
     int target = 17;
     if (altitude != target) {
@@ -29,6 +29,10 @@ extern void _XCTFailureHandler(id, _Bool, const char *, unsigned long, id, id);
                      @"altitude", @"target", _XCTDescriptionForValue(sample),
                      _XCTDescriptionForValue(goal)];
         _XCTFailureHandler((id)0, 1, __FILE__, __LINE__, detail, @"check elevation");
+#ifdef SECOND_CLAIM
+        extern void *claimAgain(void *) __asm__("_objc_retainAutoreleasedReturnValue");
+        claimAgain((__bridge void *)sample);
+#endif
     }
 }
 - (void)testHorizon {}

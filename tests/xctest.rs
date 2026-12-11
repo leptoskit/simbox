@@ -207,6 +207,32 @@ fn executes_arc_integer_assertions_with_an_isolated_guest_environment() {
 }
 
 #[test]
+fn unsupported_ownership_and_instructions_do_not_become_passes() {
+    if !common::llvm_available() {
+        return;
+    }
+    let suite = Fixture::compile("arc-ownership", &["--modern", "-DSECOND_CLAIM"]);
+    let output = suite.run(&["--env", "SUMMIT=-11"], 2);
+    assert!(output.contains("repeated autorelease claim"), "{output}");
+    assert!(
+        output.contains("PASS AltitudeTests.testHorizon"),
+        "{output}"
+    );
+    assert!(
+        output.contains("total=2 passed=1 failed=0 unsupported=1"),
+        "{output}"
+    );
+
+    let optimized = Fixture::compile("arc-optimized", &["--modern", "-O1"]);
+    let output = optimized.run(&["--env", "SUMMIT=-11"], 2);
+    assert!(output.contains("unsupported arm64 instruction"), "{output}");
+    assert!(
+        output.contains("PASS AltitudeTests.testHorizon"),
+        "{output}"
+    );
+}
+
+#[test]
 fn compares_word_and_wide_operands_at_their_encoded_widths() {
     if !common::llvm_available() {
         return;

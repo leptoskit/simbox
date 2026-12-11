@@ -222,7 +222,12 @@ impl Runtime {
             "invalid call stack pointer",
         )?;
         let result = match import {
-            Import::Getenv => *env.entries.get(c_string(image, env, cpu, a)?).unwrap_or(&0),
+            Import::Getenv => {
+                let argument = c_string(image, env, cpu, a)?;
+                // Darwin ends the requested variable name at the first equals sign.
+                let key = argument.split_once('=').map_or(argument, |(name, _)| name);
+                env.entries.get(key).copied().unwrap_or(0)
+            }
             Import::Atoi => u64::from(atoi(c_string(image, env, cpu, a)?)? as u32),
             Import::Message => self.message(cpu, image, env, failures)?,
             Import::Description => {
