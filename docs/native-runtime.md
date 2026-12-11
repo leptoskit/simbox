@@ -8,6 +8,24 @@ Use an original assembly fixture to produce a thin ARM64 Mach-O executable with 
 
 This is an instruction interpreter milestone. It makes no claim about launching an app bundle, running SwiftUI, emulating a device, or beating another implementation.
 
+## File-backed global data
+
+LLVM links the freestanding lookup fixture for the ARM64 iOS simulator target.
+Its entry function reads one word from a `const` table in a separate C
+translation unit. The test links two table values and checks that identical
+entry instructions return different results. The fixture disables linker
+optimization hints to keep the `ADRP` and unsigned-offset `LDR Wt` sequence.
+
+`ADRP` uses the current guest instruction's virtual address rounded down to a
+4 KiB boundary. The 32-bit load can read a whole little-endian word from a
+segment whose initial protections permit reads. It maps a segment's file
+offset to the start of its virtual range and limits the mapping to the shorter
+of its file and virtual sizes. Loads that cross a segment boundary, hit
+unbacked bytes, or overflow the guest address space fail. The loader rejects
+overlapping virtual ranges and ambiguous header mappings. `__PAGEZERO` stays
+inaccessible and high-VM mappings are unsupported. Stores and pair transfers
+use the private stack. The instruction budget and code bounds still apply.
+
 ## Delivery order and evidence
 
 | Stage | Owned work | Evidence required before calling it supported |

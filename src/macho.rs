@@ -19,7 +19,9 @@ const PLATFORM_IOS_SIMULATOR: u32 = 7;
 const ENTRY_COMMAND_SIZE: usize = 24;
 const SEGMENT_COMMAND_SIZE: usize = 72;
 const SECTION_SIZE: usize = 80;
+const VM_PROT_READ: u32 = 0x1;
 const VM_PROT_EXECUTE: u32 = 0x4;
+const SG_HIGHVM: u32 = 0x1;
 const SECTION_TYPE: u32 = 0xff;
 const S_REGULAR: u32 = 0;
 const S_SYMBOL_STUBS: u32 = 0x8;
@@ -30,6 +32,7 @@ struct Segment {
     name: String,
     vm_range: Range<u64>,
     mapped_file_range: Range<usize>,
+    readable: bool,
     executable: bool,
     instruction_sections: Option<Vec<Section>>,
 }
@@ -91,6 +94,7 @@ impl std::error::Error for SimulatorTargetError {}
 /// mapped or executed by the host.
 pub struct Program<'a> {
     bytes: &'a [u8],
+    segments: Vec<Segment>,
     entry_offset: usize,
     text_start: usize,
     text_address: u64,
@@ -258,15 +262,33 @@ impl<'a> Program<'a> {
         }
 
         let entry = entry.ok_or(Error::MissingLoadCommand("LC_MAIN"))?;
-        // LC_MAIN is relative to the loaded header at file offset zero.
-        let header_segment = segments
+        segments.retain(|segment| !segment.vm_range.is_empty());
+        segments.sort_unstable_by_key(|segment| segment.vm_range.start);
+        for pair in segments.windows(2) {
+            if pair[0].vm_range.end > pair[1].vm_range.start {
+                return Err(Error::SegmentOverlap {
+                    first: pair[0].name.clone(),
+                    second: pair[1].name.clone(),
+                });
+            }
+        }
+        if segments
             .iter()
-            .find(|segment| {
-                segment.name != "__PAGEZERO"
-                    && segment.mapped_file_range.start == 0
-                    && segment.mapped_file_range.end >= commands_end
-            })
-            .ok_or(Error::EntryNotExecutable { entry })?;
+            .any(|segment| segment.vm_range.start < STACK_END && segment.vm_range.end > STACK_BASE)
+        {
+            return Err(Error::StackOverlap);
+        }
+
+        // LC_MAIN is relative to the loaded header at file offset zero.
+        let mut headers = segments.iter().filter(|segment| {
+            segment.name != "__PAGEZERO"
+                && segment.mapped_file_range.start == 0
+                && segment.mapped_file_range.end >= commands_end
+        });
+        let header_segment = headers.next().ok_or(Error::EntryNotExecutable { entry })?;
+        if headers.next().is_some() {
+            return Err(Error::AmbiguousHeaderMapping);
+        }
         let entry_address = header_segment
             .vm_range
             .start
@@ -321,14 +343,6 @@ impl<'a> Program<'a> {
             });
         }
 
-        if segments.iter().any(|seg| {
-            !seg.vm_range.is_empty()
-                && seg.vm_range.start < STACK_END
-                && seg.vm_range.end > STACK_BASE
-        }) {
-            return Err(Error::StackOverlap);
-        }
-
         Ok(Program {
             bytes,
             entry_offset,
@@ -339,6 +353,7 @@ impl<'a> Program<'a> {
             section_name,
             simulator_target: simulator_target
                 .unwrap_or(Err(SimulatorTargetError::MissingPlatform)),
+            segments,
         })
     }
 
@@ -391,6 +406,24 @@ impl<'a> Program<'a> {
 
     pub(crate) fn bytes(&self) -> &'a [u8] {
         self.bytes
+    }
+
+    pub(crate) fn read_file_word(&self, address: u64) -> Option<&[u8; 4]> {
+        let index = self
+            .segments
+            .partition_point(|segment| segment.vm_range.start <= address);
+        let segment = self.segments.get(index.checked_sub(1)?)?;
+        if !segment.readable {
+            return None;
+        }
+        let delta = usize::try_from(address.checked_sub(segment.vm_range.start)?).ok()?;
+        // This range already intersects the segment's virtual and file-backed lengths.
+        self.bytes
+            .get(segment.mapped_file_range.clone())?
+            .get(delta..)?
+            .get(..4)?
+            .try_into()
+            .ok()
     }
 }
 
@@ -464,6 +497,7 @@ fn parse_segment(
     let filesize = read_u64(bytes, offset + 48);
     let initprot = read_u32(bytes, offset + 60);
     let nsects = read_u32(bytes, offset + 64);
+    let flags = read_u32(bytes, offset + 68);
 
     let section_table_size = (nsects as usize)
         .checked_mul(SECTION_SIZE)
@@ -473,6 +507,13 @@ fn parse_segment(
             index,
             offset: offset as u64,
             reason: "cmdsize must match the LC_SEGMENT_64 header and section table",
+        });
+    }
+    if flags & SG_HIGHVM != 0 {
+        return Err(Error::InvalidLoadCommand {
+            index,
+            offset: offset as u64,
+            reason: "high virtual memory segment mappings are unsupported",
         });
     }
 
@@ -567,6 +608,7 @@ fn parse_segment(
     }
 
     Ok(Segment {
+        readable: name != "__PAGEZERO" && initprot & VM_PROT_READ != 0,
         name,
         vm_range: vmaddr..vm_end,
         mapped_file_range: fileoff as usize..mapped_file_end as usize,
