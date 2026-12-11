@@ -86,18 +86,17 @@ acceptance test assembles a bundle around the LLVM-linked
 
 ## Legacy iOS capture on Linux
 
-Install [touchHLE](https://github.com/touchHLE/touchHLE) separately and put
-`Xvfb`, `xdotool`, and ImageMagick's `import` on `PATH`. The app needs an
-extracted `.app` bundle and a 32-bit ARMv7 executable that touchHLE can run.
+On x86-64 Linux with Nix flakes enabled, use the optional capture package from
+a checkout of this repository:
 
 ```sh
-simbox capture --touchhle /path/to/touchHLE --resources /path/to/runtime \
+nix run .#simbox-capture -- capture \
   --device iphone --tap 160,232 --output capture.png /path/to/Example.app
 ```
 
-See the [phone and tablet screenshots](docs/legacy-capture.md#signal-screenshots)
-and the [SDK-free fixture recipe](docs/legacy-capture.md#build-and-capture-the-sdk-free-fixture)
-to reproduce the button interaction on both screen sizes.
+Use an extracted ARMv7 `.app` supported by touchHLE. The [capture guide](docs/legacy-capture.md)
+covers manual setup and includes [phone and tablet screenshots](docs/legacy-capture.md#signal-screenshots)
+alongside the [SDK-free fixture recipe](docs/legacy-capture.md#build-and-capture-the-sdk-free-fixture).
 
 ## Library
 
