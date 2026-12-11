@@ -4,60 +4,59 @@ use crate::aarch64::signed_field;
 use crate::interpreter::{read_data, stack_access, transfer_address, write_data, Cpu, Flow};
 use crate::Instruction;
 
-use super::{require, Image, Import, Method, Result};
+use super::runtime::{Environment, Runtime, INSTANCE};
+use super::{require, Image, Method, Result};
 
-const INSTANCE: u64 = 0x3000_0000;
 const RETURN: u64 = 0x5000_0000;
-const FAILURE: &str = "recordFailureWithDescription:inFile:atLine:expected:";
 
 pub(super) fn execute(
     image: &Image,
     method: &Method<'_>,
     budget: u64,
+    env: &Environment,
     failures: &mut Vec<String>,
 ) -> Result<u64> {
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut cpu = Cpu::new(RETURN);
     cpu.registers[0] = INSTANCE;
     cpu.registers[1] = method.sel;
+    let memory = Memory {
+        image,
+        env,
+        isa: method.isa.to_le_bytes(),
+    };
+    let mut runtime = Runtime::default();
     let mut pc = method.imp;
     // AAPCS64 leaves the condition flags unspecified at a public call boundary.
     let mut equal = None;
     for steps in 1..=budget {
         require(Instant::now() < deadline, "wall-clock limit (250 ms)")?;
-        let flow = if pc == Import::Message.token() {
-            let r = &cpu.registers;
-            require(r[0] == INSTANCE, "unsupported message receiver")?;
-            let selector = image.string(r[1], &["__objc_methname"])?;
-            require(
-                selector == FAILURE,
-                &format!("unsupported selector {selector}"),
-            )?;
-            let desc = image.literal(r[2])?;
-            let file = image.literal(r[3])?;
-            failures.push(format!(
-                "{file}:{}: {desc} (expected={})",
-                r[4],
-                r[5] as u8 != 0
-            ));
+        let flow = if let Some(import) = image.gates.get(&pc) {
+            runtime.dispatch(*import, &mut cpu, image, env, failures)?;
             equal = None;
-            Flow::Return(r[30])
+            Flow::Return(cpu.registers[30])
         } else {
-            if pc % 4 != 0 || !(image.contains("__text", pc, 4) || image.contains("__stubs", pc, 4))
+            if pc % 4 != 0
+                || !(image.contains("__text", pc, 4)
+                    || image.contains("__stubs", pc, 4)
+                    || image.contains("__objc_stubs", pc, 4))
             {
                 return Err(format!("invalid guest code address {pc:#x}"));
             }
             let off = image.offset(pc, 4).ok_or("invalid instruction offset")?;
             let word = crate::macho::read_u32(&image.bytes, off);
             if let Some(instruction) = Instruction::decode(word) {
-                cpu.step(instruction, pc, off, |addr| image.read(addr))
+                cpu.step(instruction, pc, off, |addr| memory.read(addr))
                     .map_err(|e| e.to_string())?
             } else {
-                extra(&mut cpu, image, method, pc, off, word, &mut equal)?
+                extra(&mut cpu, &memory, pc, off, word, &mut equal)?
             }
         };
         pc = match flow {
-            Flow::Return(RETURN) => return Ok(steps),
+            Flow::Return(RETURN) => {
+                runtime.finish(&cpu)?;
+                return Ok(steps);
+            }
             Flow::Next => pc + 4,
             Flow::Branch(addr) | Flow::Return(addr) => addr,
         };
@@ -65,12 +64,49 @@ pub(super) fn execute(
     Err(format!("instruction budget of {budget} exhausted"))
 }
 
+struct Memory<'a> {
+    image: &'a Image,
+    env: &'a Environment,
+    isa: [u8; 8],
+}
+
+impl Memory<'_> {
+    fn read<const N: usize>(&self, addr: u64) -> Option<&[u8; N]> {
+        if (INSTANCE..INSTANCE + 8).contains(&addr) {
+            return self.isa[(addr - INSTANCE) as usize..]
+                .get(..N)?
+                .try_into()
+                .ok();
+        }
+        self.image.guest_read(addr).or_else(|| self.env.read(addr))
+    }
+
+    fn load<const N: usize>(&self, stack: &mut [u8], addr: u64) -> Result<[u8; N]> {
+        self.read(addr)
+            .copied()
+            .or_else(|| stack_access(stack, addr).map(|v| *v))
+            .ok_or_else(|| format!("invalid guest load at {addr:#x}"))
+    }
+    fn transfer<const N: usize>(&self, cpu: &mut Cpu, rt: u8, addr: u64, load: bool) -> Result<()> {
+        if load {
+            let mut value = [0; 8];
+            value[..N].copy_from_slice(&self.load::<N>(&mut cpu.stack, addr)?);
+            write_data(&mut cpu.registers, rt, u64::from_le_bytes(value));
+        } else {
+            let value = read_data(&cpu.registers, rt).to_le_bytes();
+            stack_access::<N>(&mut cpu.stack, addr)
+                .ok_or_else(|| format!("invalid guest store at {addr:#x}"))?
+                .copy_from_slice(&value[..N]);
+        }
+        Ok(())
+    }
+}
+
 // Additional encodings for compiler-generated logic and the ARM64 message stub.
 // Keep them private to this ABI so the freestanding decoder retains its contract.
 fn extra(
     cpu: &mut Cpu,
-    image: &Image,
-    method: &Method<'_>,
+    memory: &Memory<'_>,
     pc: u64,
     off: usize,
     word: u32,
@@ -102,33 +138,47 @@ fn extra(
                 rel(w >> 5, 19)
             };
             let value = if w >> 24 == 0x18 {
-                image
-                    .read(addr)
-                    .copied()
-                    .or_else(|| stack_access(&mut cpu.stack, addr).map(|v| *v))
-                    .map(|v| u64::from(u32::from_le_bytes(v)))
-            } else if addr == INSTANCE {
-                Some(method.isa)
+                u64::from(u32::from_le_bytes(memory.load(&mut cpu.stack, addr)?))
             } else {
-                image
-                    .read(addr)
-                    .copied()
-                    .or_else(|| stack_access(&mut cpu.stack, addr).map(|v| *v))
-                    .map(u64::from_le_bytes)
-            }
-            .ok_or_else(|| format!("invalid guest load at {addr:#x}"))?;
+                u64::from_le_bytes(memory.load(&mut cpu.stack, addr)?)
+            };
             write_data(r, rd, value);
+        }
+        // LDUR/STUR byte, W and X, and unsigned-offset STR X and LDRB/STRB.
+        w if matches!(w & 0xffa0_0c00, 0x3800_0000 | 0xb800_0000 | 0xf800_0000)
+            || w & 0xffc0_0000 == 0xf900_0000
+            || w & 0xff80_0000 == 0x3900_0000 =>
+        {
+            let size = 1 << (w >> 30);
+            let delta = if w & (1 << 24) == 0 {
+                i64::from(signed_field(w >> 12, 9))
+            } else {
+                i64::from((w >> 10) & 0xfff) * size
+            };
+            let addr = transfer_address(r, rn, delta, off).map_err(|e| e.to_string())?;
+            let load = w & (1 << 22) != 0;
+            match size {
+                1 => memory.transfer::<1>(cpu, rd, addr, load)?,
+                4 => memory.transfer::<4>(cpu, rd, addr, load)?,
+                _ => memory.transfer::<8>(cpu, rd, addr, load)?,
+            }
+        }
+        // AND Wd, Wn, #1 (32-bit logical immediate with immr=imms=0).
+        w if w & 0xffff_fc00 == 0x1200_0000 => {
+            r[usize::from(rd)] = read_data(r, rn) & 1; // Rd=31 names WSP.
         }
         w if w & 0x7f80_001f == 0x7100_001f => {
             // CMP Wn/WSP or Xn/SP, immediate. Rn = 31 reads the stack pointer.
             let imm = ((w >> 10) & 4095) << (((w >> 22) & 1) * 12);
             *equal = Some(compare_equal(w, r[usize::from(rn)], u64::from(imm)));
         }
-        w if w & 0x7f20_001f == 0x6b00_001f => {
-            // CMP Wn, Wm or Xn, Xm (shifted register). Rn/Rm = 31 reads zero.
+        w if w & 0x7f20_001f == 0x6b00_001f || w & 0xff20_0000 == 0x6b00_0000 => {
+            // Shifted SUBS Wd, Wn, Wm and CMP W/X (Rd = ZR).
             let rm = ((w >> 16) & 31) as u8;
             let rhs = shift_compare_operand(w, read_data(r, rm)).ok_or_else(unsupported)?;
-            *equal = Some(compare_equal(w, read_data(r, rn), rhs));
+            let lhs = read_data(r, rn);
+            *equal = Some(compare_equal(w, lhs, rhs));
+            write_data(r, rd, u64::from((lhs as u32).wrapping_sub(rhs as u32)));
         }
         w if w & 0xff00_001e == 0x5400_0000 => {
             // B.EQ, B.NE
@@ -138,6 +188,16 @@ fn extra(
         }
         w if w >> 26 == 0b000101 => flow = Flow::Branch(rel(w, 26)), // B
         w if w & 0xffff_fc1f == 0xd61f_0000 => flow = Flow::Branch(read_data(r, rn)), // BR
+        w if w & 0xffff_fc1f == 0xd63f_0000 => {
+            // BLR Xn
+            flow = Flow::Branch(read_data(r, rn));
+            r[30] = pc + 4;
+        }
+        w if w >> 24 == 0xb4 => {
+            if read_data(r, rd) == 0 {
+                flow = Flow::Branch(rel(w >> 5, 19));
+            }
+        }
         w if w >> 24 == 0x35 => {
             // CBNZ Wt
             if read_data(r, rd) as u32 != 0 {
@@ -171,7 +231,7 @@ fn extra(
                 rn,
                 offset: if load { 0 } else { delta },
             };
-            cpu.step(pair, pc, off, |addr| image.read(addr))
+            cpu.step(pair, pc, off, |addr| memory.read(addr))
                 .map_err(|e| e.to_string())?;
             cpu.registers[31] = sp;
         }

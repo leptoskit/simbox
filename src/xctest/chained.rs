@@ -1,4 +1,4 @@
-//! Metadata-only decoding of 64-bit dyld chained pointers in simulator bundles.
+//! Checked decoding of 64-bit dyld chained pointers in simulator bundles.
 use std::ops::Range;
 
 use crate::macho::{read_u32, read_u64};
@@ -96,16 +96,32 @@ fn binding(import: u32, names: &[u8], libraries: &[&[u8]]) -> Result<Import> {
         .position(|&b| b == 0)
         .ok_or("invalid chained import name")?;
     require(end > 0, "empty chained import name")?;
-    // Only strong references to these class-layout symbols establish identity.
-    // Assertion functions and other dependencies stay opaque.
-    let xctest = library.map_or(true, |name| name == b"@rpath/XCTest.framework/XCTest");
-    let objc = library.map_or(true, |name| name == b"/usr/lib/libobjc.A.dylib");
+    // Flat lookup is used by SDK-free bundles. Two-level imports must name
+    // the actual provider before they acquire its modeled behavior.
+    let provider = |expected: &[u8]| library.map_or(true, |name| name == expected);
+    let xctest = provider(b"@rpath/XCTest.framework/XCTest");
+    let objc = provider(b"/usr/lib/libobjc.A.dylib");
+    let system = provider(b"/usr/lib/libSystem.B.dylib");
+    let foundation = provider(b"/System/Library/Frameworks/Foundation.framework/Foundation");
+    let cf = provider(b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
     Ok(match &name[..end] {
         _ if import & 0x100 != 0 => Import::Opaque,
         b"_OBJC_CLASS_$_XCTestCase" if xctest => Import::Case,
         b"_OBJC_METACLASS_$_XCTestCase" if xctest => Import::Metaclass,
         b"_OBJC_METACLASS_$_NSObject" if objc => Import::NSObjectMeta,
         b"__objc_empty_cache" if objc => Import::Cache,
+        b"_objc_msgSend" if objc => Import::Message,
+        b"_objc_retainAutoreleasedReturnValue" if objc => Import::RetainAutoreleased,
+        b"_objc_release" if objc => Import::Release,
+        b"_objc_storeStrong" if objc => Import::StoreStrong,
+        b"_getenv" if system => Import::Getenv,
+        b"_atoi" if system => Import::Atoi,
+        b"__XCTDescriptionForValue" if xctest => Import::Description,
+        b"__XCTFailureFormat" if xctest => Import::Format,
+        b"__XCTFailureHandler" if xctest => Import::Handler,
+        b"_OBJC_CLASS_$_NSString" if foundation => Import::NSString,
+        b"_OBJC_CLASS_$_NSValue" if foundation => Import::NSValue,
+        b"___CFConstantStringClassReference" if cf => Import::StringClass,
         _ => Import::Opaque,
     })
 }
@@ -200,6 +216,24 @@ fn walk_page(
             let symbol = bindings
                 .get(payload as usize)
                 .ok_or("invalid chained bind ordinal")?;
+            if image.purpose == super::Purpose::Execute {
+                let section = match symbol {
+                    Import::Case | Import::Metaclass | Import::NSObjectMeta | Import::Cache => {
+                        "__objc_data"
+                    }
+                    Import::NSValue | Import::NSString => "__objc_classrefs",
+                    Import::StringClass => "__cfstring",
+                    _ => "__got",
+                };
+                require(
+                    image.contains(section, addr, 8),
+                    "invalid chained bind section",
+                )?;
+                if symbol.callable() {
+                    image.gates.insert(symbol.token(), *symbol);
+                }
+                patch(image, addr, symbol.token())?;
+            }
             image.imports.insert(addr, *symbol);
         }
         if next == 0 {
