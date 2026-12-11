@@ -173,7 +173,7 @@ impl Instruction {
 }
 
 // Sign-extend the low instruction field before scaling it to a byte offset.
-fn signed_field(value: u32, bits: u32) -> i32 {
+pub(crate) fn signed_field(value: u32, bits: u32) -> i32 {
     ((value << (32 - bits)) as i32) >> (32 - bits)
 }
 

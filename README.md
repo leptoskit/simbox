@@ -5,10 +5,14 @@ interpreter supports function calls, stack variables and reads from linked
 constants. The test fixtures build with Linux Clang and LLD without an Apple SDK.
 See the [native runtime scope](docs/native-runtime.md) for the supported ABI.
 
-For legacy ARMv7 iOS apps, `simbox capture` uses a separately installed
-touchHLE runtime to send taps and save the app window as a PNG.
+For legacy ARMv7 iOS apps, `simbox capture` uses touchHLE to send taps and
+save the app window as a PNG. The x86-64 Linux capture package includes the runtime.
 
-## Interpreter subset
+Use `simbox test Suite.xctest` on Linux to run a small profile of compiled
+Objective-C logic tests. It reports each method, including guest-provided
+assertion diagnostics. [Build and run the XCTest fixture](docs/xctest.md)
+
+## Supported freestanding subset
 
 - Thin, 64-bit, little-endian Mach-O with `MH_EXECUTE` and `CPU_TYPE_ARM64`.
 - `LC_SEGMENT_64` and exactly one `LC_MAIN`.
@@ -64,8 +68,8 @@ The entry offset comes from the linker and may differ between LLVM versions.
 Generated binaries live under `target/` and are never committed. The textual
 fixture is [tests/fixtures/movz_add_ret.s](tests/fixtures/movz_add_ret.s).
 
-The CLI prints the guest result from register `x0` on stdout. The shell sees
-exit status `0` for successful execution or `--help`, `1` for an input or
+For freestanding programs, the CLI prints register `x0` on stdout. The shell
+sees exit status `0` for successful execution or `--help`, `1` for an input or
 execution failure, and `2` for invalid command-line arguments. The example
 prints `x0 = 42` and exits with status `0`.
 
@@ -80,7 +84,7 @@ without a simulator declaration are rejected in bundle mode. Raw Mach-O files
 can still be passed directly without a platform check.
 
 Bundle mode launches the same freestanding guest code as raw Mach-O mode.
-Dynamic libraries, UIKit, and XCTest are outside the runtime's scope. The SDK-free
+The SDK-free
 acceptance test assembles a bundle around the LLVM-linked
 [freestanding C fixture](tests/fixtures/stack_call.c).
 
@@ -154,13 +158,13 @@ and error coverage. When `clang` and `ld64.lld` are present, they cross-link the
 source fixtures and execute the LLVM-produced binaries. CI requires both
 tools to run successfully before invoking the test suite.
 
-## Interpreter limits
+## Freestanding execution limits
 
 - Image reads must fit in one segment's file-backed virtual range and have
   read permission in its initial protections. Unbacked bytes and guest
   writes to image segments are unsupported.
-- Heap allocation, dynamic loading, system calls, UIKit and XCTest remain
-  future work.
+- Freestanding programs have a private stack and can read mapped constants.
+  Heap allocation, dynamic loading, system calls and framework calls are unsupported in this mode.
 - No host memory mapping or host execution of guest bytes.
 - Only the instruction subset above; other valid arm64 instructions are
   rejected, including PAC and pointer-authentication forms.

@@ -72,17 +72,15 @@ impl Program<'_> {
     where
         F: FnMut(Step),
     {
-        // Slot 31 holds SP for base/immediate operands. Data operands naming 31 use ZR.
-        let mut registers = [0u64; 32];
-        registers[31] = STACK_END;
-        // Zero normally identifies the outer return. Keep real text at VA zero callable.
+        // Keep real text at VA zero callable.
         let exit_address = if self.branch_offset(0).is_some() {
             u64::MAX
         } else {
             0
         };
-        registers[30] = exit_address;
-        let mut stack = vec![0u8; STACK_SIZE];
+        let mut cpu = Cpu::new(exit_address);
+        let text_end = self.text_end();
+        let bytes_through_text = &self.bytes()[..text_end];
         let mut pc = self.entry_offset();
         let mut steps = 0u64;
 
@@ -94,25 +92,21 @@ impl Program<'_> {
                 });
             }
 
-            if pc >= self.text_end() {
-                return Err(Error::FellOffText {
-                    offset: pc as u64,
-                    text_end: self.text_end() as u64,
-                });
-            }
-            if self.text_end() - pc < 4 {
-                return Err(Error::TruncatedInstruction {
-                    offset: pc as u64,
-                    text_end: self.text_end() as u64,
-                });
-            }
-
-            let word = u32::from_le_bytes([
-                self.bytes()[pc],
-                self.bytes()[pc + 1],
-                self.bytes()[pc + 2],
-                self.bytes()[pc + 3],
-            ]);
+            let word = match bytes_through_text.get(pc..) {
+                Some([a, b, c, d, ..]) => u32::from_le_bytes([*a, *b, *c, *d]),
+                Some([_, ..]) => {
+                    return Err(Error::TruncatedInstruction {
+                        offset: pc as u64,
+                        text_end: text_end as u64,
+                    });
+                }
+                _ => {
+                    return Err(Error::FellOffText {
+                        offset: pc as u64,
+                        text_end: text_end as u64,
+                    });
+                }
+            };
             let instruction = Instruction::decode(word).ok_or(Error::UnsupportedInstruction {
                 offset: pc as u64,
                 word,
@@ -125,118 +119,155 @@ impl Program<'_> {
             steps += 1;
 
             let guest_pc = self.guest_pc(pc);
-            let branch = |address| {
-                self.branch_offset(address).ok_or(Error::InvalidBranch {
-                    offset: pc as u64,
-                    address,
-                })
-            };
-            let mut next = pc + 4;
-            match instruction {
-                Instruction::Movz {
-                    width,
-                    rd,
-                    imm16,
-                    shift,
-                } => {
-                    let value = u64::from(imm16) << shift;
-                    write_data(&mut registers, rd, narrow(width, value));
-                }
-                Instruction::AddImmediate {
-                    width,
-                    rd,
-                    rn,
-                    imm12,
-                    shift,
-                } => {
-                    let sum = registers[usize::from(rn)].wrapping_add(u64::from(imm12) << shift);
-                    registers[usize::from(rd)] = narrow(width, sum);
-                }
-                Instruction::SubImmediate {
-                    rd,
-                    rn,
-                    imm12,
-                    shift,
-                } => {
-                    registers[usize::from(rd)] =
-                        registers[usize::from(rn)].wrapping_sub(u64::from(imm12) << shift);
-                }
-                Instruction::AddressPage { rd, pages } => {
-                    let page = guest_pc & !0xfff;
-                    let address = offset_address(page, i64::from(pages) << 12, pc)?;
-                    write_data(&mut registers, rd, address);
-                }
-                Instruction::BranchLink { displacement } => {
-                    next = branch(guest_pc.wrapping_add_signed(i64::from(displacement)))?;
-                    registers[30] = guest_pc + 4;
-                }
-                Instruction::CompareBranchZero { rt, displacement } => {
-                    if read_data(&registers, rt) as u32 == 0 {
-                        next = branch(guest_pc.wrapping_add_signed(i64::from(displacement)))?;
-                    }
-                }
-                Instruction::WordTransfer {
-                    load,
-                    rt,
-                    rn,
-                    offset,
-                } => {
-                    let address = transfer_address(&registers, rn, i64::from(offset), pc)?;
-                    let invalid = Error::InvalidMemoryAccess {
-                        offset: pc as u64,
-                        address,
-                        size: 4,
-                    };
-                    let stack_word = stack_access::<4>(&mut stack, address);
-                    if load {
-                        let word = stack_word
-                            .as_deref()
-                            .or_else(|| self.read_file_word(address))
-                            .ok_or(invalid)?;
-                        write_data(&mut registers, rt, u64::from(u32::from_le_bytes(*word)));
-                    } else {
-                        let word = stack_word.ok_or(invalid)?;
-                        *word = (read_data(&registers, rt) as u32).to_le_bytes();
-                    }
-                }
-                Instruction::PairTransfer {
-                    load,
-                    rt,
-                    rt2,
-                    rn,
-                    offset,
-                } => {
-                    let address = transfer_address(&registers, rn, i64::from(offset), pc)?;
-                    let pair = stack_access::<16>(&mut stack, address).ok_or(
-                        Error::InvalidMemoryAccess {
-                            offset: pc as u64,
-                            address,
-                            size: 16,
-                        },
-                    )?;
-                    if load {
-                        let bits = u128::from_le_bytes(*pair);
-                        write_data(&mut registers, rt, bits as u64);
-                        write_data(&mut registers, rt2, (bits >> 64) as u64);
-                    } else {
-                        let low = u128::from(read_data(&registers, rt));
-                        let high = u128::from(read_data(&registers, rt2));
-                        *pair = (low | (high << 64)).to_le_bytes();
-                    }
-                }
-                Instruction::Ret if registers[30] != exit_address => next = branch(registers[30])?,
-                Instruction::Ret => {
+            pc = match cpu.step(instruction, guest_pc, pc, |addr| self.read_file_word(addr))? {
+                Flow::Next => pc + 4,
+                Flow::Return(address) if address == exit_address => {
                     return Ok(Execution {
-                        return_value: registers[0],
+                        return_value: cpu.registers[0],
                         steps,
                         entry_offset: self.entry_offset(),
-                        text_end: self.text_end(),
-                    });
+                        text_end,
+                    })
+                }
+                Flow::Branch(address) | Flow::Return(address) => {
+                    self.branch_offset(address).ok_or(Error::InvalidBranch {
+                        offset: pc as u64,
+                        address,
+                    })?
+                }
+            };
+        }
+    }
+}
+
+pub(crate) enum Flow {
+    Next,
+    Branch(u64),
+    Return(u64),
+}
+
+pub(crate) struct Cpu {
+    pub(crate) registers: [u64; 32],
+    pub(crate) stack: Vec<u8>,
+}
+
+impl Cpu {
+    pub(crate) fn new(return_address: u64) -> Self {
+        let mut registers = [0; 32];
+        registers[30] = return_address;
+        registers[31] = STACK_END;
+        Self {
+            registers,
+            stack: vec![0; STACK_SIZE],
+        }
+    }
+
+    // Keep decode and execution in the same optimized instruction loop.
+    #[inline(always)]
+    pub(crate) fn step<'a>(
+        &mut self,
+        instruction: Instruction,
+        guest_pc: u64,
+        pc: usize,
+        read_word: impl Fn(u64) -> Option<&'a [u8; 4]>,
+    ) -> Result<Flow, Error> {
+        let registers = &mut self.registers;
+        let stack = &mut self.stack;
+        let mut flow = Flow::Next;
+        match instruction {
+            Instruction::Movz {
+                width,
+                rd,
+                imm16,
+                shift,
+            } => {
+                let value = u64::from(imm16) << shift;
+                write_data(registers, rd, narrow(width, value));
+            }
+            Instruction::AddImmediate {
+                width,
+                rd,
+                rn,
+                imm12,
+                shift,
+            } => {
+                let sum = registers[usize::from(rn)].wrapping_add(u64::from(imm12) << shift);
+                registers[usize::from(rd)] = narrow(width, sum);
+            }
+            Instruction::SubImmediate {
+                rd,
+                rn,
+                imm12,
+                shift,
+            } => {
+                registers[usize::from(rd)] =
+                    registers[usize::from(rn)].wrapping_sub(u64::from(imm12) << shift);
+            }
+            Instruction::AddressPage { rd, pages } => {
+                let page = guest_pc & !0xfff;
+                let address = offset_address(page, i64::from(pages) << 12, pc)?;
+                write_data(registers, rd, address);
+            }
+            Instruction::BranchLink { displacement } => {
+                flow = Flow::Branch(guest_pc.wrapping_add_signed(i64::from(displacement)));
+                registers[30] = guest_pc + 4;
+            }
+            Instruction::CompareBranchZero { rt, displacement } => {
+                if read_data(registers, rt) as u32 == 0 {
+                    flow = Flow::Branch(guest_pc.wrapping_add_signed(i64::from(displacement)));
                 }
             }
-
-            pc = next;
+            Instruction::WordTransfer {
+                load,
+                rt,
+                rn,
+                offset,
+            } => {
+                let address = transfer_address(registers, rn, i64::from(offset), pc)?;
+                let invalid = Error::InvalidMemoryAccess {
+                    offset: pc as u64,
+                    address,
+                    size: 4,
+                };
+                let stack_word = stack_access::<4>(stack, address);
+                if load {
+                    let word = stack_word
+                        .as_deref()
+                        .or_else(|| read_word(address))
+                        .ok_or(invalid)?;
+                    write_data(registers, rt, u64::from(u32::from_le_bytes(*word)));
+                } else {
+                    let word = stack_word.ok_or(invalid)?;
+                    *word = (read_data(registers, rt) as u32).to_le_bytes();
+                }
+            }
+            Instruction::PairTransfer {
+                load,
+                rt,
+                rt2,
+                rn,
+                offset,
+            } => {
+                let address = transfer_address(registers, rn, i64::from(offset), pc)?;
+                let pair =
+                    stack_access::<16>(stack, address).ok_or(Error::InvalidMemoryAccess {
+                        offset: pc as u64,
+                        address,
+                        size: 16,
+                    })?;
+                if load {
+                    let bits = u128::from_le_bytes(*pair);
+                    write_data(registers, rt, bits as u64);
+                    write_data(registers, rt2, (bits >> 64) as u64);
+                } else {
+                    let low = u128::from(read_data(registers, rt));
+                    let high = u128::from(read_data(registers, rt2));
+                    *pair = (low | (high << 64)).to_le_bytes();
+                }
+            }
+            Instruction::Ret => flow = Flow::Return(registers[30]),
         }
+        Ok(flow)
     }
 }
 
@@ -247,7 +278,7 @@ fn narrow(width: Width, value: u64) -> u64 {
     }
 }
 
-fn read_data(registers: &[u64; 32], index: u8) -> u64 {
+pub(crate) fn read_data(registers: &[u64; 32], index: u8) -> u64 {
     if index == 31 {
         0
     } else {
@@ -255,13 +286,13 @@ fn read_data(registers: &[u64; 32], index: u8) -> u64 {
     }
 }
 
-fn write_data(registers: &mut [u64; 32], index: u8, value: u64) {
+pub(crate) fn write_data(registers: &mut [u64; 32], index: u8, value: u64) {
     if index != 31 {
         registers[usize::from(index)] = value;
     }
 }
 
-fn transfer_address(
+pub(crate) fn transfer_address(
     registers: &[u64; 32],
     rn: u8,
     displacement: i64,
@@ -286,7 +317,7 @@ fn offset_address(base: u64, displacement: i64, pc: usize) -> Result<u64, Error>
         })
 }
 
-fn stack_access<const N: usize>(stack: &mut [u8], address: u64) -> Option<&mut [u8; N]> {
+pub(crate) fn stack_access<const N: usize>(stack: &mut [u8], address: u64) -> Option<&mut [u8; N]> {
     // Check the full transfer, including both words of a pair, before host indexing.
     let start = usize::try_from(address.checked_sub(STACK_BASE)?).ok()?;
     stack.get_mut(start..)?.get_mut(..N)?.try_into().ok()

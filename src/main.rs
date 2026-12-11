@@ -22,6 +22,8 @@ fn help_text() -> String {
          Usage: simbox [OPTIONS] <FILE>\n\
          \x20      simbox capture [OPTIONS] --output <PNG> <APP>\n\
          \n\
+         On Unix: simbox test [--max-steps N] <Suite.xctest>\n\
+         \n\
          Options:\n\
          \x20 -t, --trace          print each executed instruction\n\
          \x20     --max-steps <N>  instruction budget (default {})\n\
@@ -41,12 +43,20 @@ struct Cli {
 
 fn main() {
     let mut args = env::args_os().skip(1).peekable();
-    if args.peek().is_some_and(|arg| arg == "capture") {
-        args.next();
+    if args.next_if(|arg| arg == "capture").is_some() {
         process::exit(capture::main(args));
     }
-
+    #[cfg(unix)]
+    let test = args.next_if(|arg| arg == "test").is_some();
     match parse_args(args) {
+        #[cfg(unix)]
+        Ok(Some(cli)) if test => match run_tests(cli) {
+            Ok(status) => process::exit(i32::from(status)),
+            Err(message) => {
+                eprintln!("UNSUPPORTED bundle: {}", message.escape_debug());
+                process::exit(2);
+            }
+        },
         Ok(Some(cli)) => {
             if let Err(message) = run(cli) {
                 eprintln!("simbox: {message}");
@@ -113,7 +123,7 @@ fn run(cli: Cli) -> Result<(), String> {
     let (bytes, require_simulator) = match cli.path.as_path() {
         #[cfg(unix)]
         path if path.extension().is_some_and(|ext| ext == "app") && path.is_dir() => {
-            (bundle::read(path)?, true)
+            (bundle::read(path, false)?, true)
         }
         path => (
             fs::read(path).map_err(|error| format!("cannot read `{}`: {error}", path.display()))?,
@@ -156,4 +166,16 @@ fn run(cli: Cli) -> Result<(), String> {
         execution.steps, execution.return_value, execution.return_value
     );
     Ok(())
+}
+
+#[cfg(unix)]
+fn run_tests(cli: Cli) -> Result<u8, String> {
+    if cli.trace {
+        return Err("instruction tracing is unavailable for test bundles".into());
+    }
+    if !cli.path.extension().is_some_and(|ext| ext == "xctest") {
+        return Err("expected an .xctest directory".into());
+    }
+    let image = bundle::read(&cli.path, true)?;
+    simbox::xctest::run(&image, cli.max_steps, &mut std::io::stdout().lock())
 }

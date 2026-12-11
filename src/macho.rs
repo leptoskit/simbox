@@ -427,7 +427,7 @@ impl<'a> Program<'a> {
     }
 }
 
-fn check_platform(cmd: u32, command: &[u8]) -> Option<Result<(), SimulatorTargetError>> {
+pub(crate) fn check_platform(cmd: u32, command: &[u8]) -> Option<Result<(), SimulatorTargetError>> {
     use SimulatorTargetError::{MalformedPlatform, UnsupportedPlatform};
 
     let platform = match cmd {
@@ -621,19 +621,19 @@ fn unsupported_container(magic: u32, description: &'static str) -> Error {
     Error::UnsupportedContainer { magic, description }
 }
 
-fn read_name(bytes: &[u8], offset: usize) -> String {
+pub(crate) fn read_name(bytes: &[u8], offset: usize) -> String {
     let raw = &bytes[offset..offset + 16];
     let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
     String::from_utf8_lossy(&raw[..end]).into_owned()
 }
 
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     let mut raw = [0u8; 4];
     raw.copy_from_slice(&bytes[offset..offset + 4]);
     u32::from_le_bytes(raw)
 }
 
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+pub(crate) fn read_u64(bytes: &[u8], offset: usize) -> u64 {
     let mut raw = [0u8; 8];
     raw.copy_from_slice(&bytes[offset..offset + 8]);
     u64::from_le_bytes(raw)
