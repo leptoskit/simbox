@@ -4,7 +4,7 @@ Simbox publishes standalone Linux binaries on GitHub Releases. Cargo provides th
 
 ## Prepare the release PR
 
-Use Monochange 0.25.0 or later. Start a release branch from the latest `main` with a clean working tree. Include a changeset with each releasable change. The preview combines pending changesets and identifies the version and tag to publish.
+Use Monochange 0.27.1 or later. Start a release branch from the latest `main` with a clean working tree. Include a changeset with each releasable change. The preview combines pending changesets and identifies the version and tag to publish.
 
 ```sh
 monochange step validate
